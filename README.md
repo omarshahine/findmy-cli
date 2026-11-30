@@ -78,6 +78,7 @@ findmy people --no-log
 # for a street address — see the note on macOS 26+ under Limitations.
 findmy person "Omar Shahine"
 findmy person "Omar Shahine" --json
+findmy person "Example Person" --detail-card --json
 
 # List devices in the sidebar.
 findmy devices
@@ -86,6 +87,7 @@ findmy devices --json
 # Read one matching device.
 findmy device "Omar's iPhone"
 findmy device "Omar's iPhone" --json
+findmy device "Example Phone" --detail-card --json
 
 # List items in the sidebar.
 findmy items
@@ -213,6 +215,16 @@ diagnostic — TCC denied is more common than missing display.
 
 ## Limitations
 
+- **`device --detail-card` and `person --detail-card` are best effort.** They read
+  an open card or activate the Info button beside the matched map callout.
+  Both try Accessibility first and can also recognize the circled Info icon
+  visually. Each checks the card title against the selected row, reads the
+  address through Accessibility when available, and falls back to text within
+  the verified card header. The command keeps the sidebar location if it
+  cannot verify the card or find an address. Opening More Info requires
+  Accessibility permission. People card detection currently recognizes the
+  English Contact and Directions labels. Single-person and single-device
+  queries skip the history ledger.
 - **`--zoom` may not read a street address on redesigned Find My layouts.**
   The current `person` and `device` zoom path clicks the sidebar row and reads
   the resulting pane or map callout. It does not open the ellipsis detail
