@@ -58,9 +58,9 @@ func usage() {
 
 Usage:
   findmy people  [--json] [--keep]
-  findmy person  <name> [--json] [--keep] [--zoom]
+  findmy person  <name> [--json] [--keep] [--zoom | --detail-card]
   findmy devices [--json] [--keep]
-  findmy device  <name> [--json] [--keep] [--zoom]
+  findmy device  <name> [--json] [--keep] [--zoom | --detail-card]
   findmy items   [--json] [--keep]
   findmy item    <name> [--json] [--keep]
   findmy watch   <people|devices|items> [--interval=5m] [--diff] [--json] [--once]
@@ -74,6 +74,7 @@ Flags:
   --keep           leave debug screenshots in /tmp/findmy-cli/
   --no-log         skip writing observations to the history ledger
   --zoom           click matched row and OCR the detail pane
+  --detail-card    person/device: read the map detail card, opening Info when needed
   --interval=DUR   watch polling interval (default 5m)
   --diff           watch: emit only changed rows (default on for --json, off for human)
   --once           watch: poll once and exit
@@ -311,11 +312,12 @@ func runItems(args []string) {
 
 func runDevice(args []string) {
 	opts, rest := parseOpts(args)
-	if len(rest) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: findmy device <name> [--json] [--keep] [--zoom]")
+	detailCard, names := detailCardOption(rest)
+	if len(names) == 0 || (opts.zoom && detailCard) {
+		fmt.Fprintln(os.Stderr, "usage: findmy device <name> [--json] [--keep] [--zoom | --detail-card]")
 		os.Exit(2)
 	}
-	target := strings.ToLower(strings.Join(rest, " "))
+	target := strings.ToLower(strings.Join(names, " "))
 
 	w, err := findmy.PrepareDevices()
 	must(err)
@@ -349,7 +351,19 @@ func runDevice(args []string) {
 		fmt.Fprintf(os.Stderr, "no device matching %q in sidebar\n", target)
 		os.Exit(1)
 	}
-	if opts.zoom {
+	if detailCard {
+		titleCount := 0
+		for _, device := range devices {
+			if findmy.SameDetailCardName(device.Name, match.Name) {
+				titleCount++
+			}
+		}
+		address := readMatchedDetailCard(w, findmy.DeviceDetailCard, match.Name, titleCount, imageScale(w, shot), lines, sidebarRightPx, textColMinPx)
+		if address.PreciseAddress != "" {
+			match.PreciseAddress, match.City, match.Region, match.PostalCode =
+				address.PreciseAddress, address.City, address.Region, address.PostalCode
+		}
+	} else if opts.zoom {
 		nameLine, ok := findSidebarNameLine(lines, sidebarRightPx, textColMinPx, match.Name)
 		if !ok {
 			fmt.Fprintf(os.Stderr, "could not locate sidebar row for %q\n", match.Name)
@@ -385,6 +399,19 @@ func runDevice(args []string) {
 		}
 	}
 	fmt.Println()
+}
+
+func detailCardOption(args []string) (bool, []string) {
+	var enabled bool
+	var names []string
+	for _, arg := range args {
+		if arg == "--detail-card" {
+			enabled = true
+		} else {
+			names = append(names, arg)
+		}
+	}
+	return enabled, names
 }
 
 func runItem(args []string) {
@@ -679,22 +706,30 @@ func printLog(obs []ledger.Observation) {
 
 func runPerson(args []string) {
 	opts, rest := parseOpts(args)
-	if len(rest) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: findmy person <name> [--json] [--keep] [--zoom]")
+	detailCard, names := detailCardOption(rest)
+	if len(names) == 0 || (opts.zoom && detailCard) {
+		fmt.Fprintln(os.Stderr, "usage: findmy person <name> [--json] [--keep] [--zoom | --detail-card]")
 		os.Exit(2)
 	}
-	target := strings.ToLower(strings.Join(rest, " "))
+	target := strings.ToLower(strings.Join(names, " "))
 
 	w, err := findmy.PreparePeople()
 	must(err)
-	shot := filepath.Join(tmpDir(), "people.png")
-	must(findmy.Capture(w, shot))
-	defer cleanup(shot, opts.keep)
-
-	lines, err := findmy.OCR(shot)
-	must(err)
-
-	sidebarRightPx, textColMinPx := pixelLayout(w, shot)
+	var shot string
+	var lines []findmy.TextLine
+	var scale float64
+	if detailCard && !opts.keep {
+		lines, scale, err = readPrivateSidebar(w)
+		must(err)
+	} else {
+		shot = filepath.Join(tmpDir(), "people.png")
+		must(findmy.Capture(w, shot))
+		defer cleanup(shot, opts.keep)
+		lines, err = findmy.OCR(shot)
+		must(err)
+		scale = imageScale(w, shot)
+	}
+	sidebarRightPx, textColMinPx := pixelLayoutAtScale(scale)
 	must(findmy.RequireSidebarVisible(lines, sidebarRightPx, "People"))
 	people := findmy.ParsePeople(lines, sidebarRightPx, textColMinPx)
 
@@ -717,7 +752,19 @@ func runPerson(args []string) {
 		fmt.Fprintf(os.Stderr, "no person matching %q in sidebar\n", target)
 		os.Exit(1)
 	}
-	if opts.zoom {
+	if detailCard {
+		titleCount := 0
+		for _, person := range people {
+			if findmy.SameDetailCardName(person.Name, match.Name) {
+				titleCount++
+			}
+		}
+		address := readMatchedDetailCard(w, findmy.PersonDetailCard, match.Name, titleCount, scale, lines, sidebarRightPx, textColMinPx)
+		if address.PreciseAddress != "" {
+			match.PreciseAddress, match.City, match.Region, match.PostalCode =
+				address.PreciseAddress, address.City, address.Region, address.PostalCode
+		}
+	} else if opts.zoom {
 		nameLine, ok := findSidebarNameLine(lines, sidebarRightPx, textColMinPx, match.Name)
 		if !ok {
 			fmt.Fprintf(os.Stderr, "could not locate sidebar row for %q\n", match.Name)
@@ -736,12 +783,15 @@ func runPerson(args []string) {
 		emitJSON(match)
 		return
 	}
-	fmt.Printf("%s\n  %s", match.Name, match.Location)
-	if match.Staleness != "" {
-		fmt.Printf("  (%s)", match.Staleness)
-	}
-	if match.Distance != "" {
-		fmt.Printf("  [%s]", match.Distance)
+	fmt.Print(match.Name)
+	if !detailCard || match.PreciseAddress == "" {
+		fmt.Printf("\n  %s", match.Location)
+		if match.Staleness != "" {
+			fmt.Printf("  (%s)", match.Staleness)
+		}
+		if match.Distance != "" {
+			fmt.Printf("  [%s]", match.Distance)
+		}
 	}
 	if match.PreciseAddress != "" {
 		fmt.Printf("\n  %s", match.PreciseAddress)
@@ -750,6 +800,33 @@ func runPerson(args []string) {
 		}
 	}
 	fmt.Println()
+}
+
+func readPrivateSidebar(w *findmy.Window) ([]findmy.TextLine, float64, error) {
+	dir, err := os.MkdirTemp("", "findmy-sidebar-*")
+	if err != nil {
+		return nil, 0, err
+	}
+	defer os.RemoveAll(dir)
+	shot := filepath.Join(dir, "sidebar.png")
+	if err := findmy.Capture(w, shot); err != nil {
+		return nil, 0, err
+	}
+	lines, err := findmy.OCR(shot)
+	return lines, imageScale(w, shot), err
+}
+
+func readMatchedDetailCard(w *findmy.Window, kind findmy.DetailCardKind, name string, titleCount int, scale float64, lines []findmy.TextLine, sidebarRight, columnMin int) findmy.DetailAddress {
+	row, ok := findSidebarNameLine(lines, sidebarRight, columnMin, name)
+	if titleCount != 1 || !ok || !findmy.SameDetailCardName(row.Text, name) {
+		fmt.Fprintln(os.Stderr, "warning: --detail-card could not verify a unique sidebar row. Using the sidebar location.")
+		return findmy.DetailAddress{}
+	}
+	address, err := findmy.ReadDetailCard(w, kind, name, row, lines, scale, sidebarRight)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: --detail-card %v. Using the sidebar location.\n", err)
+	}
+	return address
 }
 
 func findSidebarNameLine(lines []findmy.TextLine, sidebarRightPx, textColMinPx int, name string) (findmy.TextLine, bool) {
@@ -849,7 +926,10 @@ func zoomDelay() time.Duration {
 // We use a float scale because some displays (e.g. a 4K dummy plug) report
 // non-integer pixel-per-point ratios.
 func pixelLayout(w *findmy.Window, imagePath string) (sidebarRightPx, textColMinPx int) {
-	scale := imageScale(w, imagePath)
+	return pixelLayoutAtScale(imageScale(w, imagePath))
+}
+
+func pixelLayoutAtScale(scale float64) (sidebarRightPx, textColMinPx int) {
 	return int(findmy.SidebarRightPt * scale), int(findmy.TextColumnMinPt * scale)
 }
 

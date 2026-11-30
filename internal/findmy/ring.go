@@ -124,6 +124,15 @@ var playSoundLabels = []string{
 	"播放声音", "播放聲音", "เล่นเสียง", "phát âm thanh",
 }
 
+func isPlaySoundLabel(text string) bool {
+	for _, label := range playSoundLabels {
+		if strings.EqualFold(strings.TrimSpace(text), label) {
+			return true
+		}
+	}
+	return false
+}
+
 func findPlaySoundButton(lines []TextLine) *TextLine {
 	for i := range lines {
 		lower := strings.ToLower(strings.TrimSpace(lines[i].Text))
