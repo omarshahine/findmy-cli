@@ -41,7 +41,7 @@ metadata:
 `omarshahine/homebrew-tap` (cloned at `~/GitHub/homebrew-tap`) holds 6 formulas, each built from the source tarball (no bottles):
 - findmy-cli (Go+Swift), aqara-cli (Python), lutron-cli (Python), apple-pim-cli (Swift), daikin-cli (Go), trakt-cli (Go)
 
-Each source repo has `.github/workflows/publish-homebrew.yml` that, on every `v*` tag, computes the GitHub source tarball sha256 and pushes a `url`+`sha256` bump to the tap. The workflow only updates the first app `url`/`sha256` pair, so vendored resource blocks (Python deps in aqara/lutron, swift-argument-parser in apple-pim) are left untouched — correct, since those change independently of app version.
+Each source repo has `.github/workflows/publish-homebrew.yml`, triggered by `v*` tags. Publishing accepts only `v` followed by numeric dot parts and an optional `-prerelease` containing letters, digits or dots, for example `v1.2` or `v1.2.3-beta.1`; all other tag formats fail explicitly. It computes the GitHub source tarball sha256 and pushes a `url`+`sha256` bump to the tap. The updater validates and updates only the primary app `url`/`sha256` pair outside resource blocks, preserving vendored dependency resources.
 
 Gated on repo secret `HOMEBREW_TAP_TOKEN`: a fine-grained PAT scoped ONLY to `homebrew-tap` with Contents: read/write (the default GITHUB_TOKEN can't push cross-repo). Stored in chezmoi as `HOMEBREW_TAP_TOKEN` in `~/.secrets-macbook-pro.env`. The SAME token value is set as a secret on all 6 source repos — reusable because it grants access to the tap, not the source repo.
 

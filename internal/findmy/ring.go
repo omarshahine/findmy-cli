@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -222,6 +223,7 @@ func FindDeviceByScroll(w *Window, target, tmpDir string) (*DeviceHit, error) {
 func scanDeviceFrames(target string, read func() ([]TextLine, int, error), rewind, advance func() error) (*DeviceHit, error) {
 	fallback := ""
 	for phase := 0; phase < 2; phase++ {
+		var previous []TextLine
 		for page := 0; page < 20; page++ {
 			lines, right, err := read()
 			if err != nil {
@@ -239,6 +241,16 @@ func scanDeviceFrames(target string, read func() ([]TextLine, int, error), rewin
 					fallback = hit.Name
 				}
 			}
+			var sidebar []TextLine
+			for _, line := range lines {
+				if line.X+line.Width/2 < right {
+					sidebar = append(sidebar, line)
+				}
+			}
+			if page > 0 && slices.Equal(previous, sidebar) {
+				break
+			}
+			previous = sidebar
 			if page < 19 {
 				if err := advance(); err != nil {
 					return nil, err

@@ -204,7 +204,7 @@ func TestScanDeviceFramesSearchesPastPartialAndReacquires(t *testing.T) {
 			if exact && page == 5 {
 				return []TextLine{{Text: "Test Phone", X: 20, Y: 500}}, 680, nil
 			}
-			return nil, 680, nil
+			return []TextLine{{Text: "Other Unit", X: 20, Y: page * 30}}, 680, nil
 		}, func() error { phase++; page = 0; return nil }, func() error { return nil })
 		if err != nil || got == nil {
 			t.Fatalf("%+v %v", got, err)
@@ -214,6 +214,34 @@ func TestScanDeviceFramesSearchesPastPartialAndReacquires(t *testing.T) {
 		}
 		if !exact && got.NameY != 900 {
 			t.Fatal("fallback coordinates were not reacquired")
+		}
+	}
+}
+
+func TestScanDeviceFramesStopsWhenSidebarSettles(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		reads, advances, rewinds := 0, 0, 0
+		got, err := scanDeviceFrames("Test Phone", func() ([]TextLine, int, error) {
+			reads++
+			name := "Other Unit"
+			if partial {
+				name = "Test Phone Pro"
+			}
+			y := 100
+			if rewinds > 0 {
+				y = 700
+			}
+			return []TextLine{{Text: name, X: 20, Y: y}}, 680, nil
+		}, func() error { rewinds++; return nil }, func() error { advances++; return nil })
+		if advances != 1 {
+			t.Fatalf("settled sidebar advanced %d times, want 1", advances)
+		}
+		if partial {
+			if err != nil || got == nil || got.NameY != 700 || reads != 3 || rewinds != 1 {
+				t.Fatalf("fallback not reacquired: hit=%+v err=%v reads=%d rewinds=%d", got, err, reads, rewinds)
+			}
+		} else if err == nil || got != nil || reads != 2 || rewinds != 0 {
+			t.Fatalf("settled search: hit=%+v err=%v reads=%d rewinds=%d", got, err, reads, rewinds)
 		}
 	}
 }

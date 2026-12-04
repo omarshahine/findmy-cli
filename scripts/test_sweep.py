@@ -95,7 +95,7 @@ os.execv(real, [real, *sys.argv[1:]])
             current = path.read_text()
             self.assertFalse(updater.update(path, "example/project", "1.2.4", "d" * 64))
             self.assertEqual(path.read_text(), current)
-            for invalid in [source.replace("  sha256", "  # gap\n  sha256"), source + source, resource]:
+            for invalid in [source.replace("  sha256", "  # gap\n  sha256"), resource]:
                 path.write_text(invalid)
                 with self.assertRaises(ValueError):
                     updater.update(path, "example/project", "2.0.0", "c" * 64)
@@ -108,13 +108,13 @@ os.execv(real, [real, *sys.argv[1:]])
     def test_release_tag_formats(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "formula.rb"
-            for old, new in [("1.1", "1.2"), ("1.2", "1.2.1"), ("1.2.0", "1.3"), ("release-1", "release-2"), ("1.2.3-beta.2", "1.2.3-beta.10"), ("", "1"), ("1.2.3.4", "1.2.3.5"), ("release_²", "release_³")]:
+            for old, new in [("1", "2"), ("1.1", "1.2"), ("1.2", "1.2.1"), ("1.2.0", "1.3"), ("1.2.3-beta.2", "1.2.3-beta.10"), ("1.2.3-beta.10", "1.2.3"), ("1.2.3.4", "1.2.3.5")]:
                 source = 'url "https://github.com/example/project/archive/refs/tags/v' + old + '.tar.gz"\nsha256 "' + "a" * 64 + '"\n'
                 path.write_text(source)
                 self.assertTrue(updater.update(path, "example/project", new, "b" * 64))
                 self.assertFalse(updater.update(path, "example/project", old, "a" * 64))
 
-    def test_option_like_tag_through_workflow_entrypoint(self):
+    def test_invalid_tags_fail_through_workflow_entrypoint(self):
         workflow = (ROOT / ".github/workflows/publish-homebrew.yml").read_text()
         invocation = next(line.strip() for line in workflow.splitlines() if "python3 ../scripts/update-homebrew.py" in line)
         with tempfile.TemporaryDirectory() as tmp:
@@ -124,11 +124,30 @@ os.execv(real, [real, *sys.argv[1:]])
             tap = root / "tap"
             tap.mkdir()
             formula = tap / "formula.rb"
-            formula.write_text('url "https://github.com/example/project/archive/refs/tags/v-alpha.tar.gz"\nsha256 "' + "a" * 64 + '"\n')
-            env = dict(os.environ, FORMULA_PATH="formula.rb", GITHUB_REPOSITORY="example/project", NEW_VERSION="-beta", NEW_SHA="b" * 64)
-            result = subprocess.run(["bash", "-c", invocation], cwd=tap, env=env, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("/v-beta.tar.gz", formula.read_text())
+            original = 'url "https://github.com/example/project/archive/refs/tags/v1.0.tar.gz"\nsha256 "' + "a" * 64 + '"\n'
+            formula.write_text(original)
+            for version in ["release-2", "-beta", '2.0"invalid', "2.0#{invalid}", "2.0+build", "", "2.0-beta-1"]:
+                env = dict(os.environ, FORMULA_PATH="formula.rb", GITHUB_REPOSITORY="example/project", NEW_VERSION=version, NEW_SHA="b" * 64)
+                result = subprocess.run(["bash", "-c", invocation], cwd=tap, env=env, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0, version)
+                self.assertIn("unsupported release tag", result.stderr)
+                self.assertEqual(formula.read_text(), original)
+
+    def test_only_primary_archive_pair_is_updated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "formula.rb"
+            source = '  url "https://github.com/example/project/archive/refs/tags/v1.0.tar.gz"\n  sha256 "' + "a" * 64 + '"\n'
+            resource = '  resource "dependency" do\n' + "\n".join("  " + line for line in source.splitlines()) + '\n  end\n'
+            invalid = source.replace("example/project", "example/other") + resource
+            path.write_text(invalid)
+            with self.assertRaises(ValueError):
+                updater.update(path, "example/project", "2.0", "b" * 64)
+            self.assertEqual(path.read_text(), invalid)
+            for original in [source + resource, resource + source]:
+                path.write_text(original)
+                updater.update(path, "example/project", "2.0", "b" * 64)
+                self.assertIn(resource, path.read_text())
+                self.assertEqual(path.read_text().count("/v2.0.tar.gz"), 1)
 
     def test_failed_archive_download_never_hashes(self):
         workflow = (ROOT / ".github/workflows/publish-homebrew.yml").read_text()
