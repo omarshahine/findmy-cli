@@ -88,10 +88,6 @@ func Open(path string) (*Ledger, error) {
 		db.SetMaxOpenConns(1)
 		db.SetMaxIdleConns(1)
 	}
-	if _, err := db.Exec(schema); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("initialize sqlite ledger: %w", err)
-	}
 	if err := normalizeTimestamps(db); err != nil {
 		db.Close()
 		return nil, err
@@ -203,11 +199,20 @@ func (l *Ledger) query(ctx context.Context, opts QueryOptions, exactName bool) (
 	}
 	args = append(args, limit)
 
+	// Every writer stores UTC, but older binaries may still append whole
+	// seconds or short fractions after migration. Pad them in this query so
+	// bounds, ordering and LIMIT share the same nanosecond-precision key.
 	query := fmt.Sprintf(`
+WITH normalized AS (
+	SELECT substr(ts, 1, 19) || '.' ||
+		substr(rtrim(substr(ts, 21), 'Z') || '000000000', 1, 9) || 'Z' AS ts,
+		kind, name, location, staleness, distance, battery, raw_json
+	FROM observations
+)
 SELECT ts, kind, name, location, staleness, distance, battery, raw_json
 FROM (
 	SELECT ts, kind, name, location, staleness, distance, battery, raw_json
-	FROM observations
+	FROM normalized
 	WHERE %s
 	ORDER BY ts DESC
 	LIMIT ?
@@ -256,19 +261,33 @@ func DefaultPath() string {
 
 // Normalize legacy variable-width timestamps atomically, once per database.
 func normalizeTimestamps(db *sql.DB) error {
-	tx, err := db.Begin()
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "PRAGMA busy_timeout=5000"); err != nil {
+		return err
+	}
+	// Acquire the write lock before reading the schema version. Concurrent
+	// openers wait here rather than racing to upgrade deferred read locks.
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	defer conn.ExecContext(ctx, "ROLLBACK")
+	commit := func() error { _, err := conn.ExecContext(ctx, "COMMIT"); return err }
+	if _, err := conn.ExecContext(ctx, schema); err != nil {
+		return fmt.Errorf("initialize sqlite ledger: %w", err)
+	}
 	var version int
-	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
 	if version >= 1 {
-		return tx.Commit()
+		return commit()
 	}
-	rows, err := tx.Query("SELECT id, ts FROM observations")
+	rows, err := conn.QueryContext(ctx, "SELECT id, ts FROM observations")
 	if err != nil {
 		return err
 	}
@@ -297,12 +316,12 @@ func normalizeTimestamps(db *sql.DB) error {
 		return err
 	}
 	for _, x := range stamps {
-		if _, err := tx.Exec("UPDATE observations SET ts=? WHERE id=?", x.ts, x.id); err != nil {
+		if _, err := conn.ExecContext(ctx, "UPDATE observations SET ts=? WHERE id=?", x.ts, x.id); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.Exec("PRAGMA user_version=1"); err != nil {
+	if _, err := conn.ExecContext(ctx, "PRAGMA user_version=1"); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return commit()
 }

@@ -26,17 +26,17 @@ import (
 func main() { runCommand(runWatch) }
 
 func runCommand(watch func([]string)) {
-	defer finishCaptures()
 	if len(os.Args) < 2 {
 		usage()
 	}
 	// Watch owns termination so its active poll and capture defers finish.
 	if os.Args[1] == "watch" {
+		defer finishCaptures()
 		watch(os.Args[2:])
 		return
 	}
 	stopSignals := captureTerminationSignals()
-	defer stopSignals()
+	defer func() { finishCaptures(); stopSignals() }()
 	switch os.Args[1] {
 	case "people":
 		runPeople(os.Args[2:])
@@ -1194,7 +1194,9 @@ func exit(code int) { finishCaptures(); os.Exit(code) }
 func captureTerminationSignals() func() {
 	signals := make(chan os.Signal, 1)
 	done := make(chan struct{})
-	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	// Go raises SIGPIPE when a stdout write fails with EPIPE. Keep that
+	// termination on the same capture-cleanup path as other signals.
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGPIPE)
 	go func() {
 		select {
 		case sig := <-signals:

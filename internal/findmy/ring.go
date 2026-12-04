@@ -224,6 +224,7 @@ func scanDeviceFrames(target string, read func() ([]TextLine, int, error), rewin
 	fallback := ""
 	for phase := 0; phase < 2; phase++ {
 		var previous []TextLine
+		settled := false
 		for page := 0; page < 20; page++ {
 			lines, right, err := read()
 			if err != nil {
@@ -248,6 +249,7 @@ func scanDeviceFrames(target string, read func() ([]TextLine, int, error), rewin
 				}
 			}
 			if page > 0 && slices.Equal(previous, sidebar) {
+				settled = true
 				break
 			}
 			previous = sidebar
@@ -256,6 +258,9 @@ func scanDeviceFrames(target string, read func() ([]TextLine, int, error), rewin
 					return nil, err
 				}
 			}
+		}
+		if !settled {
+			return nil, fmt.Errorf("device search incomplete: sidebar did not settle within the 20-frame capture budget")
 		}
 		if phase == 1 || fallback == "" {
 			break

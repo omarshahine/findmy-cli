@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -204,7 +205,7 @@ func TestScanDeviceFramesSearchesPastPartialAndReacquires(t *testing.T) {
 			if exact && page == 5 {
 				return []TextLine{{Text: "Test Phone", X: 20, Y: 500}}, 680, nil
 			}
-			return []TextLine{{Text: "Other Unit", X: 20, Y: page * 30}}, 680, nil
+			return []TextLine{{Text: "Other Unit", X: 20, Y: min(page, 18) * 30}}, 680, nil
 		}, func() error { phase++; page = 0; return nil }, func() error { return nil })
 		if err != nil || got == nil {
 			t.Fatalf("%+v %v", got, err)
@@ -215,6 +216,20 @@ func TestScanDeviceFramesSearchesPastPartialAndReacquires(t *testing.T) {
 		if !exact && got.NameY != 900 {
 			t.Fatal("fallback coordinates were not reacquired")
 		}
+	}
+}
+
+func TestScanBudgetCannotAuthorizePartialMatch(t *testing.T) {
+	reads, advances, rewinds := 0, 0, 0
+	got, err := scanDeviceFrames("Test Phone", func() ([]TextLine, int, error) {
+		reads++
+		if reads == 1 || rewinds > 0 {
+			return []TextLine{{Text: "Test Phone Pro", X: 20, Y: 100}}, 680, nil
+		}
+		return []TextLine{{Text: "Other Unit", X: 20, Y: reads * 30}}, 680, nil
+	}, func() error { rewinds++; return nil }, func() error { advances++; return nil })
+	if got != nil || err == nil || !strings.Contains(err.Error(), "incomplete") || rewinds != 0 || reads != 20 || advances != 19 {
+		t.Fatalf("incomplete scan authorized fallback: hit=%+v err=%v reads=%d advances=%d rewinds=%d", got, err, reads, advances, rewinds)
 	}
 }
 

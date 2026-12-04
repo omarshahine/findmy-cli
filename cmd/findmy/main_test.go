@@ -152,6 +152,54 @@ func TestKeepBooleanAssignment(t *testing.T) {
 	}
 }
 
+func TestClosedStdoutHelper(t *testing.T) {
+	ready := os.Getenv("FINDMY_PIPE_READY")
+	if ready == "" {
+		return
+	}
+	stop := captureTerminationSignals()
+	defer stop()
+	defer finishCaptures()
+	dir := tmpDir(false)
+	if err := os.WriteFile(filepath.Join(dir, "synthetic.png"), []byte("synthetic"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ready, []byte(dir), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("synthetic output")
+	time.Sleep(time.Second)
+	t.Fatal("closed stdout did not terminate through signal cleanup")
+}
+
+func TestClosedStdoutCleansCaptures(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ready := filepath.Join(t.TempDir(), "ready")
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.Close()
+	defer writer.Close()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestClosedStdoutHelper$")
+	cmd.Env = append(os.Environ(), "FINDMY_PIPE_READY="+ready)
+	cmd.Stdout = writer
+	err = cmd.Run()
+	data, readErr := os.ReadFile(ready)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	dir := string(data)
+	defer os.RemoveAll(dir)
+	if _, statErr := os.Stat(dir); !os.IsNotExist(statErr) {
+		t.Errorf("closed stdout retained captures: %v", statErr)
+	}
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 128+int(syscall.SIGPIPE) {
+		t.Fatalf("broken-pipe exit: %v", err)
+	}
+}
+
 func TestCaptureLifecycleHelper(t *testing.T) {
 	if os.Getenv("FINDMY_CAPTURE_TEST") != "1" {
 		return
