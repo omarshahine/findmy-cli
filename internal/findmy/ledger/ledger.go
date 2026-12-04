@@ -31,6 +31,8 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+const timestampLayout = "2006-01-02T15:04:05.000000000Z"
+
 const schema = `
 CREATE TABLE IF NOT EXISTS observations (
 	id INTEGER PRIMARY KEY,
@@ -82,9 +84,17 @@ func Open(path string) (*Ledger, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite ledger: %w", err)
 	}
+	if path == ":memory:" {
+		db.SetMaxOpenConns(1)
+		db.SetMaxIdleConns(1)
+	}
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("initialize sqlite ledger: %w", err)
+	}
+	if err := normalizeTimestamps(db); err != nil {
+		db.Close()
+		return nil, err
 	}
 	return &Ledger{db: db}, nil
 }
@@ -132,7 +142,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		}
 		if _, err := stmt.ExecContext(
 			ctx,
-			o.Ts.UTC().Format(time.RFC3339Nano),
+			o.Ts.UTC().Format(timestampLayout),
 			o.Kind,
 			o.Name,
 			o.Location,
@@ -175,8 +185,8 @@ func (l *Ledger) query(ctx context.Context, opts QueryOptions, exactName bool) (
 			where = append(where, "lower(name) = lower(?)")
 			args = append(args, opts.Name)
 		} else {
-			where = append(where, "lower(name) LIKE ?")
-			args = append(args, "%"+strings.ToLower(opts.Name)+"%")
+			where = append(where, "instr(lower(name), lower(?)) > 0")
+			args = append(args, opts.Name)
 		}
 	}
 	if opts.Kind != "" {
@@ -185,11 +195,11 @@ func (l *Ledger) query(ctx context.Context, opts QueryOptions, exactName bool) (
 	}
 	if !opts.Since.IsZero() {
 		where = append(where, "ts >= ?")
-		args = append(args, opts.Since.UTC().Format(time.RFC3339Nano))
+		args = append(args, opts.Since.UTC().Format(timestampLayout))
 	}
 	if !opts.Until.IsZero() {
 		where = append(where, "ts <= ?")
-		args = append(args, opts.Until.UTC().Format(time.RFC3339Nano))
+		args = append(args, opts.Until.UTC().Format(timestampLayout))
 	}
 	args = append(args, limit)
 
@@ -242,4 +252,57 @@ func DefaultPath() string {
 		base = filepath.Join(home, ".local", "share")
 	}
 	return filepath.Join(base, "findmy-cli", "history.sqlite")
+}
+
+// Normalize legacy variable-width timestamps atomically, once per database.
+func normalizeTimestamps(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var version int
+	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version >= 1 {
+		return tx.Commit()
+	}
+	rows, err := tx.Query("SELECT id, ts FROM observations")
+	if err != nil {
+		return err
+	}
+	type stamp struct {
+		id int64
+		ts string
+	}
+	var stamps []stamp
+	for rows.Next() {
+		var x stamp
+		if err := rows.Scan(&x.id, &x.ts); err != nil {
+			rows.Close()
+			return err
+		}
+		parsed, err := time.Parse(time.RFC3339Nano, x.ts)
+		if err != nil {
+			rows.Close()
+			return fmt.Errorf("migrate ledger timestamp: %w", err)
+		}
+		x.ts = parsed.UTC().Format(timestampLayout)
+		stamps = append(stamps, x)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, x := range stamps {
+		if _, err := tx.Exec("UPDATE observations SET ts=? WHERE id=?", x.ts, x.id); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("PRAGMA user_version=1"); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

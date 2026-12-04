@@ -23,21 +23,28 @@ jobs:
       TAP_REPO: omarshahine/homebrew-tap
       FORMULA_PATH: Formula/findmy-cli.rb
     steps:
+      - name: Checkout source tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Resolve version and tarball checksum
         id: meta
         run: |
+          set -euo pipefail
+          downloaded=false
           VERSION="${GITHUB_REF_NAME#v}"
           TARBALL="https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${GITHUB_REF_NAME}.tar.gz"
           echo "Fetching $TARBALL"
           # Retry to absorb the brief delay before GitHub serves a fresh tag tarball.
           for attempt in 1 2 3 4 5; do
             if curl -fsSL "$TARBALL" -o source.tar.gz; then
+              downloaded=true
               break
             fi
             echo "Attempt $attempt failed; retrying in 10s..."
             sleep 10
           done
+          [[ "$downloaded" == true ]] || { echo "Archive download failed" >&2; exit 1; }
           SHA256=$(sha256sum source.tar.gz | awk '{print $1}')
+          [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid checksum" >&2; exit 1; }
           echo "version=$VERSION"   >> "$GITHUB_OUTPUT"
           echo "tarball=$TARBALL"   >> "$GITHUB_OUTPUT"
           echo "sha256=$SHA256"     >> "$GITHUB_OUTPUT"
@@ -50,29 +57,28 @@ jobs:
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           path: tap
 
-      - name: Update formula
+      - name: Update, commit and push formula
+        env:
+          NEW_VERSION: ${{ steps.meta.outputs.version }}
+          NEW_SHA: ${{ steps.meta.outputs.sha256 }}
         run: |
+          set -euo pipefail
           cd tap
-          FILE="${FORMULA_PATH}"
-          NEW_URL="${{ steps.meta.outputs.tarball }}"
-          NEW_SHA="${{ steps.meta.outputs.sha256 }}"
-
-          # Replace the archive url and the sha256 that immediately follows it.
-          perl -0pi -e "s{url \"https://github.com/${GITHUB_REPOSITORY//\//\\/}/archive/refs/tags/v[^\"]+\.tar\.gz\"}{url \"$NEW_URL\"}" "$FILE"
-          perl -0pi -e "s{^(\s*)sha256 \"[0-9a-f]{64}\"}{\${1}sha256 \"$NEW_SHA\"}m" "$FILE"
-
-          echo "----- updated formula head -----"
-          grep -nE 'url |sha256 ' "$FILE" | head -4
-
-      - name: Commit and push
-        run: |
-          cd tap
-          if git diff --quiet -- "${FORMULA_PATH}"; then
-            echo "Formula already up to date; nothing to commit."
-            exit 0
-          fi
-          git config user.name  "github-actions[bot]"
+          git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "${FORMULA_PATH}"
-          git commit -m "findmy-cli: update to v${{ steps.meta.outputs.version }}"
-          git push
+          # A rejected push means another release advanced the tap. Reapply
+          # against that tip and compare versions again before retrying.
+          for attempt in 1 2 3 4 5; do
+            git fetch origin HEAD
+            git checkout --detach FETCH_HEAD
+            python3 ../scripts/update-homebrew.py "$FORMULA_PATH" "$GITHUB_REPOSITORY" "$NEW_VERSION" "$NEW_SHA"
+            if git diff --quiet -- "$FORMULA_PATH"; then
+              echo "No formula update needed."
+              exit 0
+            fi
+            git add "$FORMULA_PATH"
+            git commit -m "findmy-cli: update to v$NEW_VERSION"
+            if git push origin HEAD:main; then exit 0; fi
+          done
+          echo "Tap push retries exhausted" >&2
+          exit 1

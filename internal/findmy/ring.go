@@ -182,35 +182,74 @@ func FindDeviceByScroll(w *Window, target, tmpDir string) (*DeviceHit, error) {
 	sidebarY := w.Y + w.Height/2
 
 	for i := 0; i < 20; i++ {
-		_ = Scroll(sidebarX, sidebarY, 10)
+		if err := Scroll(sidebarX, sidebarY, 10); err != nil {
+			return nil, err
+		}
 	}
 	time.Sleep(500 * time.Millisecond)
 
 	shot := filepath.Join(tmpDir, "scroll-find.png")
 	scale := 0.0
-	for pass := 0; pass < 20; pass++ {
+	return scanDeviceFrames(target, func() ([]TextLine, int, error) {
 		if err := Capture(w, shot); err != nil {
-			return nil, fmt.Errorf("capture: %w", err)
+			return nil, 0, fmt.Errorf("capture: %w", err)
 		}
-		// Read the scale off the file while it still exists; OCR and removal
-		// both come after.
 		if scale == 0 {
 			scale = imageScaleFor(w, shot)
 		}
 		lines, err := OCR(shot)
 		_ = os.Remove(shot)
-		if err != nil {
-			return nil, fmt.Errorf("ocr: %w", err)
+		return lines, int(340 * scale), err
+	}, func() error {
+		for i := 0; i < 20; i++ {
+			if err := Scroll(sidebarX, sidebarY, 10); err != nil {
+				return err
+			}
 		}
-
-		if hit := matchSidebarDevice(lines, target, int(340*scale)); hit != nil {
-			return hit, nil
+		time.Sleep(500 * time.Millisecond)
+		return nil
+	}, func() error {
+		if err := Scroll(sidebarX, sidebarY, -5); err != nil {
+			return err
 		}
-
-		_ = Scroll(sidebarX, sidebarY, -5)
 		time.Sleep(400 * time.Millisecond)
-	}
+		return nil
+	})
+}
 
+func scanDeviceFrames(target string, read func() ([]TextLine, int, error), rewind, advance func() error) (*DeviceHit, error) {
+	fallback := ""
+	for phase := 0; phase < 2; phase++ {
+		for page := 0; page < 20; page++ {
+			lines, right, err := read()
+			if err != nil {
+				return nil, err
+			}
+			want := target
+			if phase == 1 {
+				want = fallback
+			}
+			if hit := matchSidebarDevice(lines, want, right); hit != nil {
+				if strings.EqualFold(hit.Name, strings.TrimSpace(want)) {
+					return hit, nil
+				}
+				if phase == 0 && fallback == "" {
+					fallback = hit.Name
+				}
+			}
+			if page < 19 {
+				if err := advance(); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if phase == 1 || fallback == "" {
+			break
+		}
+		if err := rewind(); err != nil {
+			return nil, err
+		}
+	}
 	return nil, fmt.Errorf("device %q not found after scrolling the whole list", target)
 }
 
@@ -244,7 +283,7 @@ func RingDevice(w *Window, device *DeviceHit, tmpDir string, dryRun bool) error 
 	// if it is THIS device's card. A card left open for another device shows
 	// its own Play Sound button, and clicking that rings the wrong thing.
 	if lines, err := captureAndOCR(w, tmpDir); err == nil {
-		if btn := findPlaySoundButton(lines); btn != nil && cardShowsDevice(lines, device.Name, int(340*scale)) {
+		if btn := verifiedPlaySoundButton(lines, device.Name, int(340*scale)); btn != nil {
 			return clickOrDryRun(w, btn, scale, dryRun)
 		}
 	}
@@ -271,9 +310,9 @@ func RingDevice(w *Window, device *DeviceHit, tmpDir string, dryRun bool) error 
 		lines := pollOCR(w, tmpDir,
 			time.Duration(2000+attempt*500)*time.Millisecond,
 			300*time.Millisecond,
-			func(lines []TextLine) bool { return findPlaySoundButton(lines) != nil })
+			func(lines []TextLine) bool { return verifiedPlaySoundButton(lines, device.Name, int(340*scale)) != nil })
 		if lines != nil {
-			button = findPlaySoundButton(lines)
+			button = verifiedPlaySoundButton(lines, device.Name, int(340*scale))
 			break
 		}
 	}
@@ -297,7 +336,7 @@ func cardShowsDevice(lines []TextLine, name string, sidebarRightPx int) bool {
 		if l.X < sidebarRightPx {
 			continue // sidebar, not the card
 		}
-		if strings.Contains(strings.ToLower(strings.TrimSpace(l.Text)), want) {
+		if strings.ToLower(strings.TrimSpace(l.Text)) == want {
 			return true
 		}
 	}
@@ -316,6 +355,30 @@ func clickOrDryRun(w *Window, btn *TextLine, scale float64, dryRun bool) error {
 	}
 	if err := Click(btnX, btnY); err != nil {
 		return fmt.Errorf("click play sound: %w", err)
+	}
+	return nil
+}
+
+// Require a title and button in the same vertical card column. Sidebar text
+// and a title in a different map popup cannot authorize ringing.
+func verifiedPlaySoundButton(lines []TextLine, name string, sidebarRightPx int) *TextLine {
+	for _, title := range lines {
+		if title.X < sidebarRightPx || !strings.EqualFold(strings.TrimSpace(title.Text), strings.TrimSpace(name)) {
+			continue
+		}
+		for i := range lines {
+			button := &lines[i]
+			if button.X < sidebarRightPx || button.Y <= title.Y || button.Y-title.Y > sidebarRightPx {
+				continue
+			}
+			tolerance := sidebarRightPx / 2
+			if button.X > title.X+title.Width+tolerance || button.X+button.Width < title.X-tolerance {
+				continue
+			}
+			if findPlaySoundButton([]TextLine{*button}) != nil {
+				return button
+			}
+		}
 	}
 	return nil
 }

@@ -154,3 +154,52 @@ func TestCardShowsDeviceRejectsAnotherDevicesCard(t *testing.T) {
 		t.Fatal("another device's open card must not satisfy the fast path")
 	}
 }
+
+func TestCardRejectsPartialTitle(t *testing.T) {
+	if cardShowsDevice([]TextLine{{Text: "Test Phone Pro", X: 900}}, "Test Phone", 680) {
+		t.Fatal("partial title accepted")
+	}
+}
+
+func TestScanDeviceFramesSearchesPastPartialAndReacquires(t *testing.T) {
+	for _, exact := range []bool{true, false} {
+		page, phase := 0, 0
+		got, err := scanDeviceFrames("Test Phone", func() ([]TextLine, int, error) {
+			defer func() { page++ }()
+			if phase == 1 {
+				return []TextLine{{Text: "Test Phone Pro", X: 20, Y: 900}}, 680, nil
+			}
+			if page == 0 {
+				return []TextLine{{Text: "Test Phone Pro", X: 20, Y: 100}}, 680, nil
+			}
+			if exact && page == 5 {
+				return []TextLine{{Text: "Test Phone", X: 20, Y: 500}}, 680, nil
+			}
+			return nil, 680, nil
+		}, func() error { phase++; page = 0; return nil }, func() error { return nil })
+		if err != nil || got == nil {
+			t.Fatalf("%+v %v", got, err)
+		}
+		if exact && got.Name != "Test Phone" {
+			t.Fatal("early partial won")
+		}
+		if !exact && got.NameY != 900 {
+			t.Fatal("fallback coordinates were not reacquired")
+		}
+	}
+}
+func TestVerifiedPlaySoundButton(t *testing.T) {
+	for _, tc := range []struct {
+		title string
+		x, y  int
+		ok    bool
+	}{
+		{"Test Phone", 950, 300, true}, {"Test Phone Pro", 950, 300, false},
+		{"Test Phone", 50, 300, false}, {"Test Phone", 1900, 300, false}, {"Test Phone", 950, 50, false},
+	} {
+		lines := []TextLine{{Text: tc.title, X: 900, Y: 100, Width: 200}, {Text: "Play Sound", X: tc.x, Y: tc.y, Width: 100}}
+		if got := verifiedPlaySoundButton(lines, "Test Phone", 680); (got != nil) != tc.ok {
+			t.Fatalf("%+v: %+v", tc, got)
+		}
+	}
+}

@@ -24,7 +24,7 @@ jobs:
       # the dev-only `openclaw` entry in package.json load-bearing -- see the
       # "//" note there before removing either.
       - run: npm run typecheck
-      - run: npx @openclaw/plugin-inspector ci --no-openclaw --runtime --mock-sdk --allow-execute
+      - run: npm run plugin:ci
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         if: always()
         with:

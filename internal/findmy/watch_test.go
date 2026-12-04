@@ -1,6 +1,8 @@
 package findmy
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 )
@@ -179,4 +181,26 @@ func summarizeWatchEvents(events []WatchEvent) []watchEventSummary {
 		})
 	}
 	return summaries
+}
+
+func TestCaptureDirectoriesArePrivateAndCleaned(t *testing.T) {
+	var previous string
+	for i := 0; i < 2; i++ {
+		path, _, _, _, err := captureOCRWith(&Window{Width: 100}, "devices", func(_ *Window, path string) error {
+			if info, err := os.Stat(filepath.Dir(path)); err != nil || info.Mode().Perm() != 0700 {
+				t.Fatalf("private directory: %v %v", info, err)
+			}
+			return nil
+		}, func(string) ([]TextLine, error) { return nil, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if path == previous {
+			t.Fatal("captures share a path")
+		}
+		previous = path
+		if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
+			t.Fatalf("directory retained: %v", err)
+		}
+	}
 }

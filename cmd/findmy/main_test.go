@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"os"
 	"testing"
 	"time"
 
@@ -115,5 +116,21 @@ func TestParseWatchOptsRejectsNonPositiveInterval(t *testing.T) {
 				t.Fatal("parseWatchOpts returned nil error")
 			}
 		})
+	}
+}
+
+func TestPrivateCaptureDirectory(t *testing.T) {
+	captureDir = ""
+	first := tmpDir()
+	defer os.RemoveAll(first)
+	if info, err := os.Stat(first); err != nil || info.Mode().Perm() != 0700 {
+		t.Fatalf("private directory: %v %v", info, err)
+	}
+	captureDir = ""
+	second := tmpDir()
+	defer os.RemoveAll(second)
+	defer func() { captureDir = "" }()
+	if first == second {
+		t.Fatal("invocations share a capture directory")
 	}
 }

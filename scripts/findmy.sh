@@ -12,16 +12,35 @@ BIN="$ROOT/bin/findmy"
 HELPER="$ROOT/bin/findmy-helper"
 
 if [[ ! -x "$BIN" || ! -x "$HELPER" ]]; then
-    echo "findmy: building binaries (first run)..." >&2
-    if ! command -v go >/dev/null 2>&1; then
-        echo "findmy: 'go' is not on PATH; install Go 1.22+ then re-run" >&2
-        exit 127
+    # mkdir is atomic on macOS and Linux. Bound the wait so an interrupted
+    # builder cannot leave future invocations hanging forever.
+    lock="$ROOT/.findmy-build-lock"
+    acquired=false
+    for ((attempt=0; attempt<120; attempt++)); do
+        if mkdir "$lock" 2>/dev/null; then acquired=true; break; fi
+        sleep 1
+    done
+    if [[ "$acquired" != true ]]; then
+        echo "findmy: build lock unavailable; check for an interrupted build" >&2
+        exit 1
     fi
-    if ! command -v swiftc >/dev/null 2>&1; then
-        echo "findmy: 'swiftc' is not on PATH; install Xcode Command Line Tools then re-run" >&2
-        exit 127
+    trap 'rmdir "$lock"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    if [[ ! -x "$BIN" || ! -x "$HELPER" ]]; then
+        echo "findmy: building binaries (first run)..." >&2
+        if ! command -v go >/dev/null 2>&1; then
+            echo "findmy: 'go' is not on PATH; install Go 1.22+ then re-run" >&2
+            exit 127
+        fi
+        if ! command -v swiftc >/dev/null 2>&1; then
+            echo "findmy: 'swiftc' is not on PATH; install Xcode Command Line Tools then re-run" >&2
+            exit 127
+        fi
+        ( cd "$ROOT" && make ) >&2
     fi
-    ( cd "$ROOT" && make ) >&2
+    rmdir "$lock"
+    trap - EXIT INT TERM
 fi
 
 # Ensure the Go CLI can find its sibling helper regardless of cwd.

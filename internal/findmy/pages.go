@@ -38,14 +38,21 @@ func ScrollPages(w *Window, shot string, visit func(lines []TextLine, first bool
 	if step < 2 {
 		step = 2
 	}
+
+	return scanSidebarPages(canScroll, step, func() ([]TextLine, error) {
+		if err := Capture(w, shot); err != nil {
+			return nil, err
+		}
+		return OCR(shot)
+	}, visit, func(dy int) error { return Scroll(x, y, dy) }, func() { time.Sleep(700 * time.Millisecond) })
+}
+
+func scanSidebarPages(canScroll bool, step int, capture func() ([]TextLine, error), visit func([]TextLine, bool) ([]string, error), scroll func(int) error, pause func()) error {
 	seen := map[string]bool{}
 	var prev map[string]bool
 	idle, backedUp := 0, false
 	for page := 0; page < maxSidebarPages; page++ {
-		if err := Capture(w, shot); err != nil {
-			return err
-		}
-		lines, err := OCR(shot)
+		lines, err := capture()
 		if err != nil {
 			return err
 		}
@@ -69,13 +76,19 @@ func ScrollPages(w *Window, shot string, visit func(lines []TextLine, first bool
 				added++
 			}
 		}
+		if page == maxSidebarPages-1 {
+			if added == 0 && idle >= 1 && !(prev != nil && !overlap && len(names) > 0 && !backedUp) {
+				return nil
+			}
+			return fmt.Errorf("sidebar scan incomplete: reached %d-page capture limit", maxSidebarPages)
+		}
 		if prev != nil && !overlap && len(names) > 0 && !backedUp {
 			// Jumped past at least one row: go back half a step, read again.
 			backedUp = true
-			if err := Scroll(x, y, step/2+1); err != nil {
+			if err := scroll(step/2 + 1); err != nil {
 				return fmt.Errorf("scroll sidebar: %w", err)
 			}
-			time.Sleep(700 * time.Millisecond)
+			pause()
 			continue
 		}
 		backedUp = false
@@ -88,12 +101,12 @@ func ScrollPages(w *Window, shot string, visit func(lines []TextLine, first bool
 			return nil
 		}
 		prev = cur
-		if err := Scroll(x, y, -step); err != nil {
+		if err := scroll(-step); err != nil {
 			return fmt.Errorf("scroll sidebar: %w", err)
 		}
-		time.Sleep(700 * time.Millisecond)
+		pause()
 	}
-	return nil
+	return fmt.Errorf("sidebar scan incomplete: capture limit reached")
 }
 
 func scrollSidebarToTop(x, y int) {

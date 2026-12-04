@@ -21,6 +21,7 @@ import (
 )
 
 func main() {
+	defer finishCaptures()
 	if len(os.Args) < 2 {
 		usage()
 	}
@@ -73,14 +74,14 @@ Usage:
 
 Flags:
   --json           emit JSON instead of a human table
-  --keep           leave debug screenshots in /tmp/findmy-cli/
+  --keep           retain and report the private screenshot directory
   --no-log         skip writing observations to the history ledger
   --zoom           read the matched row's detail pane or ellipsis popup
   --interval=DUR   watch polling interval (default 5m)
   --diff           watch: emit only changed rows (default on for --json, off for human)
   --once           watch: poll once and exit
   --confirm        ring: actually play the sound (without it, dry run)`)
-	os.Exit(2)
+	exit(2)
 }
 
 type runOpts struct {
@@ -123,7 +124,7 @@ func runWatch(args []string) {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		fmt.Fprintln(os.Stderr, "usage: findmy watch <people|devices|items> [--interval=5m] [--diff] [--json] [--once]")
-		os.Exit(2)
+		exit(2)
 	}
 	must(findmy.Watch(opts))
 }
@@ -203,10 +204,15 @@ func parseWatchInterval(text string) (time.Duration, error) {
 	return interval, nil
 }
 
+var captureDir string
+
 func tmpDir() string {
-	d := "/tmp/findmy-cli"
-	_ = os.MkdirAll(d, 0o755)
-	return d
+	if captureDir == "" {
+		var err error
+		captureDir, err = os.MkdirTemp("", "findmy-cli-")
+		must(err)
+	}
+	return captureDir
 }
 
 func runPeople(args []string) {
@@ -315,7 +321,7 @@ func runDevice(args []string) {
 	opts, rest := parseOpts(args)
 	if len(rest) == 0 {
 		fmt.Fprintln(os.Stderr, "usage: findmy device <name> [--json] [--keep] [--zoom]")
-		os.Exit(2)
+		exit(2)
 	}
 	target := strings.ToLower(strings.Join(rest, " "))
 
@@ -349,13 +355,13 @@ func runDevice(args []string) {
 	}
 	if match == nil {
 		fmt.Fprintf(os.Stderr, "no device matching %q in sidebar\n", target)
-		os.Exit(1)
+		exit(1)
 	}
 	if opts.zoom {
 		nameLine, ok := findSidebarNameLine(lines, sidebarRightPx, textColMinPx, match.Name)
 		if !ok {
 			fmt.Fprintf(os.Stderr, "could not locate sidebar row for %q\n", match.Name)
-			os.Exit(1)
+			exit(1)
 		}
 		detailShot := filepath.Join(tmpDir(), "device-detail.png")
 		must(enrichWithDetailPane(w, shot, detailShot, nameLine, sidebarRightPx, opts.keep, match.Name, func(precise, city, region, postal string) {
@@ -393,7 +399,7 @@ func runItem(args []string) {
 	opts, rest := parseOpts(args)
 	if len(rest) == 0 {
 		fmt.Fprintln(os.Stderr, "usage: findmy item <name> [--json] [--keep] [--zoom]")
-		os.Exit(2)
+		exit(2)
 	}
 	target := strings.ToLower(strings.Join(rest, " "))
 
@@ -427,7 +433,7 @@ func runItem(args []string) {
 	}
 	if match == nil {
 		fmt.Fprintf(os.Stderr, "no item matching %q in sidebar\n", target)
-		os.Exit(1)
+		exit(1)
 	}
 
 	if opts.zoom {
@@ -477,7 +483,7 @@ func runLog(args []string) {
 	must(err)
 	if len(rest) == 0 {
 		fmt.Fprintln(os.Stderr, "usage: findmy log <name> [--kind=people|devices|items] [--since=DURATION] [--until=DURATION] [--limit=N] [--json]")
-		os.Exit(2)
+		exit(2)
 	}
 
 	now := time.Now()
@@ -700,7 +706,7 @@ func runPerson(args []string) {
 	opts, rest := parseOpts(args)
 	if len(rest) == 0 {
 		fmt.Fprintln(os.Stderr, "usage: findmy person <name> [--json] [--keep] [--zoom]")
-		os.Exit(2)
+		exit(2)
 	}
 	target := strings.ToLower(strings.Join(rest, " "))
 
@@ -734,13 +740,13 @@ func runPerson(args []string) {
 	}
 	if match == nil {
 		fmt.Fprintf(os.Stderr, "no person matching %q in sidebar\n", target)
-		os.Exit(1)
+		exit(1)
 	}
 	if opts.zoom {
 		nameLine, ok := findSidebarNameLine(lines, sidebarRightPx, textColMinPx, match.Name)
 		if !ok {
 			fmt.Fprintf(os.Stderr, "could not locate sidebar row for %q\n", match.Name)
-			os.Exit(1)
+			exit(1)
 		}
 		detailShot := filepath.Join(tmpDir(), "person-detail.png")
 		must(enrichWithDetailPane(w, shot, detailShot, nameLine, sidebarRightPx, opts.keep, match.Name, func(precise, city, region, postal string) {
@@ -1010,7 +1016,7 @@ func ring(target string, opts runOpts) error {
 	raw := strings.TrimSpace(target)
 	if raw == "" {
 		fmt.Fprintln(os.Stderr, "usage: findmy ring <device|alias> [--confirm]")
-		os.Exit(2)
+		exit(2)
 	}
 	resolved := findmy.ResolveAlias(raw)
 	if resolved != raw {
@@ -1070,7 +1076,7 @@ func runPhone(args []string) {
 		target = findmy.ResolveAlias("phone")
 		if target == "phone" {
 			fmt.Fprintln(os.Stderr, "no \"phone\" alias set. Run: findmy alias phone \"Omar's iPhone\"")
-			os.Exit(2)
+			exit(2)
 		}
 	}
 	must(ring(target, opts))
@@ -1087,7 +1093,7 @@ func runAlias(args []string) {
 		}
 		if i+1 >= len(rest) {
 			fmt.Fprintln(os.Stderr, "usage: findmy alias --delete <name>")
-			os.Exit(2)
+			exit(2)
 		}
 		name := rest[i+1]
 		key := strings.ToLower(name)
@@ -1100,7 +1106,7 @@ func runAlias(args []string) {
 		}
 		if !found {
 			fmt.Fprintf(os.Stderr, "alias %q not found\n", name)
-			os.Exit(1)
+			exit(1)
 		}
 		must(findmy.SaveAliases(m))
 		fmt.Printf("deleted alias %q\n", name)
@@ -1125,7 +1131,7 @@ func runAlias(args []string) {
 
 	if len(rest) < 2 {
 		fmt.Fprintln(os.Stderr, "usage: findmy alias <name> <device>")
-		os.Exit(2)
+		exit(2)
 	}
 	name := rest[0]
 	device := strings.Join(rest[1:], " ")
@@ -1142,6 +1148,28 @@ func runAlias(args []string) {
 func must(err error) {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
+		exit(1)
 	}
 }
+
+func hasKeepFlag(args []string) bool {
+	for _, a := range args {
+		if a == "--keep" || a == "-keep" || a == "--keep=true" || a == "-keep=true" {
+			return true
+		}
+	}
+	return false
+}
+
+func finishCaptures() {
+	if captureDir == "" {
+		return
+	}
+	if hasKeepFlag(os.Args[1:]) {
+		fmt.Fprintln(os.Stderr, "screenshots retained in", captureDir)
+	} else {
+		_ = os.RemoveAll(captureDir)
+	}
+	captureDir = ""
+}
+func exit(code int) { finishCaptures(); os.Exit(code) }
