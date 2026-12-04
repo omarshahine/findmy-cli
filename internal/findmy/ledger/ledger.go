@@ -33,6 +33,30 @@ import (
 
 const timestampLayout = "2006-01-02T15:04:05.000000000Z"
 
+const schemaVersion = 2
+
+// Older binaries append UTC RFC3339Nano values with variable-width fractions.
+const normalizeOnInsert = `
+CREATE TRIGGER IF NOT EXISTS normalize_observations_ts
+AFTER INSERT ON observations
+WHEN NEW.ts != substr(NEW.ts, 1, 19) || '.' || substr(rtrim(substr(NEW.ts, 21), 'Z') || '000000000', 1, 9) || 'Z'
+BEGIN
+ UPDATE observations SET ts = substr(NEW.ts, 1, 19) || '.' || substr(rtrim(substr(NEW.ts, 21), 'Z') || '000000000', 1, 9) || 'Z' WHERE id = NEW.id;
+END;
+`
+
+const historyQuery = `
+SELECT ts, kind, name, location, staleness, distance, battery, raw_json
+FROM (
+ SELECT ts, kind, name, location, staleness, distance, battery, raw_json
+ FROM observations
+ WHERE %s
+ ORDER BY ts DESC
+ LIMIT ?
+)
+ORDER BY ts ASC
+`
+
 const schema = `
 CREATE TABLE IF NOT EXISTS observations (
 	id INTEGER PRIMARY KEY,
@@ -199,26 +223,7 @@ func (l *Ledger) query(ctx context.Context, opts QueryOptions, exactName bool) (
 	}
 	args = append(args, limit)
 
-	// Every writer stores UTC, but older binaries may still append whole
-	// seconds or short fractions after migration. Pad them in this query so
-	// bounds, ordering and LIMIT share the same nanosecond-precision key.
-	query := fmt.Sprintf(`
-WITH normalized AS (
-	SELECT substr(ts, 1, 19) || '.' ||
-		substr(rtrim(substr(ts, 21), 'Z') || '000000000', 1, 9) || 'Z' AS ts,
-		kind, name, location, staleness, distance, battery, raw_json
-	FROM observations
-)
-SELECT ts, kind, name, location, staleness, distance, battery, raw_json
-FROM (
-	SELECT ts, kind, name, location, staleness, distance, battery, raw_json
-	FROM normalized
-	WHERE %s
-	ORDER BY ts DESC
-	LIMIT ?
-)
-ORDER BY ts ASC
-`, strings.Join(where, " AND "))
+	query := fmt.Sprintf(historyQuery, strings.Join(where, " AND "))
 
 	sqlRows, err := l.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -270,22 +275,28 @@ func normalizeTimestamps(db *sql.DB) error {
 	if _, err := conn.ExecContext(ctx, "PRAGMA busy_timeout=5000"); err != nil {
 		return err
 	}
-	// Acquire the write lock before reading the schema version. Concurrent
-	// openers wait here rather than racing to upgrade deferred read locks.
+	var version int
+	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version >= schemaVersion {
+		return nil
+	}
+	// Recheck under the write lock: another opener may finish migration
+	// while this connection waits. Current databases need only a read.
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return err
 	}
 	defer conn.ExecContext(ctx, "ROLLBACK")
 	commit := func() error { _, err := conn.ExecContext(ctx, "COMMIT"); return err }
-	if _, err := conn.ExecContext(ctx, schema); err != nil {
-		return fmt.Errorf("initialize sqlite ledger: %w", err)
-	}
-	var version int
 	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version >= 1 {
+	if version >= schemaVersion {
 		return commit()
+	}
+	if _, err := conn.ExecContext(ctx, schema); err != nil {
+		return fmt.Errorf("initialize sqlite ledger: %w", err)
 	}
 	rows, err := conn.QueryContext(ctx, "SELECT id, ts FROM observations")
 	if err != nil {
@@ -320,7 +331,10 @@ func normalizeTimestamps(db *sql.DB) error {
 			return err
 		}
 	}
-	if _, err := conn.ExecContext(ctx, "PRAGMA user_version=1"); err != nil {
+	if _, err := conn.ExecContext(ctx, normalizeOnInsert); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, "PRAGMA user_version=2"); err != nil {
 		return err
 	}
 	return commit()

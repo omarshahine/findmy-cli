@@ -7,7 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
+	"sort"
 	"strings"
 	"time"
 )
@@ -77,10 +77,6 @@ func imageScaleFor(w *Window, imagePath string) float64 {
 		return s
 	}
 	return scale
-}
-
-func captureAndOCR(w *Window, tmpDir string) ([]TextLine, error) {
-	return readRingFrame(w, filepath.Join(tmpDir, "snap.png"), Capture, OCR)
 }
 
 // The caller owns tmpDir and its lifetime, including --keep retention.
@@ -223,7 +219,7 @@ func FindDeviceByScroll(w *Window, target, tmpDir string) (*DeviceHit, error) {
 func scanDeviceFrames(target string, read func() ([]TextLine, int, error), rewind, advance func() error) (*DeviceHit, error) {
 	fallback := ""
 	for phase := 0; phase < 2; phase++ {
-		var previous []TextLine
+		var previous []DeviceHit
 		settled := false
 		for page := 0; page < 20; page++ {
 			lines, right, err := read()
@@ -242,13 +238,8 @@ func scanDeviceFrames(target string, read func() ([]TextLine, int, error), rewin
 					fallback = hit.Name
 				}
 			}
-			var sidebar []TextLine
-			for _, line := range lines {
-				if line.X+line.Width/2 < right {
-					sidebar = append(sidebar, line)
-				}
-			}
-			if page > 0 && slices.Equal(previous, sidebar) {
+			sidebar := scanDeviceRows(lines, right)
+			if page > 0 && sameDeviceRows(previous, sidebar, max(4, right/100)) {
 				settled = true
 				break
 			}
@@ -297,14 +288,8 @@ func RingDevice(w *Window, device *DeviceHit, tmpDir string, dryRun bool) error 
 		scale = imageScaleFor(w, shot)
 	}
 
-	// Fast path: the card may already be open from a previous run -- but only
-	// if it is THIS device's card. A card left open for another device shows
-	// its own Play Sound button, and clicking that rings the wrong thing.
-	if lines, err := captureAndOCR(w, tmpDir); err == nil {
-		if btn := verifiedPlaySoundButton(lines, device.Name, int(340*scale)); btn != nil {
-			return clickOrDryRun(w, btn, scale, dryRun)
-		}
-	}
+	// Always select the requested row first. A matching map label cannot
+	// establish that an already open card belongs to this device.
 
 	screenX := w.X + int(float64(device.NameX)/scale)
 	screenY := w.Y + int(float64(device.NameY)/scale) + 8
@@ -377,8 +362,8 @@ func clickOrDryRun(w *Window, btn *TextLine, scale float64, dryRun bool) error {
 	return nil
 }
 
-// Require a title and button in the same vertical card column. Sidebar text
-// and a title in a different map popup cannot authorize ringing.
+// Check the exact heading/control column after selecting the device row.
+// An intervening competing heading makes a matching map label insufficient.
 func verifiedPlaySoundButton(lines []TextLine, name string, sidebarRightPx int) *TextLine {
 	for _, title := range lines {
 		if title.X < sidebarRightPx || !strings.EqualFold(strings.TrimSpace(title.Text), strings.TrimSpace(name)) {
@@ -394,9 +379,61 @@ func verifiedPlaySoundButton(lines []TextLine, name string, sidebarRightPx int) 
 				continue
 			}
 			if findPlaySoundButton([]TextLine{*button}) != nil {
-				return button
+				competing := false
+				for _, other := range lines {
+					if other.Y > title.Y && other.Y < button.Y && other.Height >= title.Height &&
+						abs(other.X-title.X) <= tolerance && strings.TrimSpace(other.Text) != "" &&
+						!strings.EqualFold(strings.TrimSpace(other.Text), strings.TrimSpace(name)) {
+						competing = true
+						break
+					}
+				}
+				if !competing {
+					return button
+				}
 			}
 		}
 	}
 	return nil
+}
+
+// Reuse sidebar grouping so changing status and distance text do not become
+// row identities. Single-line edge rows still provide a conservative fallback.
+func scanDeviceRows(lines []TextLine, right int) []DeviceHit {
+	var sidebar []TextLine
+	for _, line := range lines {
+		if line.X+line.Width/2 < right {
+			sidebar = append(sidebar, line)
+		}
+	}
+	sort.SliceStable(sidebar, func(i, j int) bool { return sidebar[i].Y < sidebar[j].Y })
+	var rows []DeviceHit
+	for _, entry := range parseSidebarEntries(sidebar, true) {
+		if hit := matchSidebarDevice(sidebar, entry.Name, right); hit != nil {
+			rows = append(rows, *hit)
+		}
+	}
+	if len(rows) > 0 {
+		return rows
+	}
+	skip := GetAppStrings().SkipWords()
+	for _, line := range sidebar {
+		name := strings.TrimSpace(line.Text)
+		if name == "" || skip[name] || strings.Contains(name, "•") || isDistance(name) || isBattery(name) || popupStatusText(name) {
+			continue
+		}
+		rows = append(rows, DeviceHit{Name: name, NameX: line.X, NameY: line.Y})
+	}
+	return rows
+}
+func sameDeviceRows(a, b []DeviceHit, tolerance int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !strings.EqualFold(a[i].Name, b[i].Name) || abs(a[i].NameX-b[i].NameX) > tolerance || abs(a[i].NameY-b[i].NameY) > tolerance {
+			return false
+		}
+	}
+	return true
 }

@@ -275,3 +275,28 @@ func TestVerifiedPlaySoundButton(t *testing.T) {
 		}
 	}
 }
+
+func TestMapLabelCannotVerifyAnotherCardsButton(t *testing.T) {
+	lines := []TextLine{
+		{Text: "Test Phone", X: 900, Y: 100, Width: 200, Height: 16},
+		{Text: "Other Tablet", X: 900, Y: 150, Width: 200, Height: 24},
+		{Text: "Play Sound", X: 950, Y: 300, Width: 100, Height: 16},
+	}
+	if verifiedPlaySoundButton(lines, "Test Phone", 680) != nil {
+		t.Fatal("map label authorized another card")
+	}
+}
+
+func TestScanSettlesDespiteOCRMetadataAndStatusChanges(t *testing.T) {
+	reads, advances, rewinds := 0, 0, 0
+	got, err := scanDeviceFrames("Test Phone", func() ([]TextLine, int, error) {
+		reads++
+		return []TextLine{
+			{Text: "Test Phone Pro", X: 120 + reads%2, Y: 200 + reads%2, Width: 200 + reads, Height: 20, Confidence: float64(reads) / 30},
+			{Text: "Home • " + strings.Repeat("now", reads), X: 120, Y: 230, Width: 180, Height: 18},
+		}, 680, nil
+	}, func() error { rewinds++; return nil }, func() error { advances++; return nil })
+	if err != nil || got == nil || reads != 3 || advances != 1 || rewinds != 1 {
+		t.Fatalf("stationary rows: %+v %v reads=%d advances=%d rewinds=%d", got, err, reads, advances, rewinds)
+	}
+}
