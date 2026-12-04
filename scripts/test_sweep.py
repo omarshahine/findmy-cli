@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 import signal
+import shutil
 import time
 from pathlib import Path
 import subprocess
@@ -22,6 +23,67 @@ def executable(path, text):
 
 
 class SweepTests(unittest.TestCase):
+    def test_tap_push_retry_preserves_competing_changes(self):
+        workflow = (ROOT / ".github/workflows/publish-homebrew.yml").read_text()
+        block = workflow.split("      - name: Update, commit and push formula", 1)[1].split("        run: |\n", 1)[1]
+        script = "\n".join(line[10:] for line in block.splitlines())
+        real_git = shutil.which("git")
+        for newer_release in [False, True]:
+            with self.subTest(newer_release=newer_release), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                remote = root / "remote.git"
+                seed = root / "seed"
+                competitor = root / "competitor"
+                job = root / "job"
+                job.mkdir()
+                (job / "scripts").mkdir()
+                (job / "scripts/update-homebrew.py").write_text((ROOT / "scripts/update-homebrew.py").read_text())
+                env = dict(os.environ, GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture.invalid", GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture.invalid")
+
+                def git(*args):
+                    return subprocess.check_output([real_git, *map(str, args)], env=env, stderr=subprocess.PIPE, text=True)
+
+                git("init", "--bare", "--initial-branch=main", remote)
+                git("clone", remote, seed)
+                (seed / "Formula").mkdir()
+                (seed / "Formula/findmy-cli.rb").write_text('url "https://github.com/example/project/archive/refs/tags/v1.0.tar.gz"\nsha256 "' + "a" * 64 + '"\n')
+                (seed / "Formula/other.rb").write_text("original\n")
+                git("-C", seed, "add", "Formula")
+                git("-C", seed, "commit", "-m", "Initial fixture")
+                git("-C", seed, "push", "origin", "main")
+                git("clone", remote, job / "tap")
+                git("clone", remote, competitor)
+                shim = root / "shim"
+                shim.mkdir()
+                wrapper = shim / "git"
+                wrapper.write_text('''#!/usr/bin/env python3
+import os
+from pathlib import Path
+import subprocess
+import sys
+real = os.environ["REAL_GIT"]
+marker = Path(os.environ["TAP_RACE_MARKER"])
+if sys.argv[1:3] == ["push", "origin"] and not marker.exists():
+    marker.touch()
+    competitor = Path(os.environ["TAP_COMPETITOR"])
+    (competitor / "Formula/other.rb").write_text("competing change\\n")
+    if os.environ["TAP_NEWER_RELEASE"] == "1":
+        formula = competitor / "Formula/findmy-cli.rb"
+        formula.write_text(formula.read_text().replace("/v1.0.tar.gz", "/v2.0.tar.gz"))
+    for args in [["add", "Formula"], ["commit", "-m", "Competing fixture"], ["push", "origin", "main"]]:
+        subprocess.run([real, "-C", str(competitor), *args], check=True)
+os.execv(real, [real, *sys.argv[1:]])
+''')
+                wrapper.chmod(0o755)
+                env.update(PATH=str(shim) + os.pathsep + env["PATH"], REAL_GIT=real_git, TAP_RACE_MARKER=str(root / "raced"), TAP_COMPETITOR=str(competitor), TAP_NEWER_RELEASE="1" if newer_release else "0", FORMULA_PATH="Formula/findmy-cli.rb", GITHUB_REPOSITORY="example/project", NEW_VERSION="1.1", NEW_SHA="b" * 64)
+                result = subprocess.run(["bash", "-c", script], cwd=job, env=env, capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue((root / "raced").exists())
+                self.assertIn("[rejected]", result.stderr)
+                formula = git("--git-dir", remote, "show", "main:Formula/findmy-cli.rb")
+                self.assertIn("/v2.0.tar.gz" if newer_release else "/v1.1.tar.gz", formula)
+                self.assertEqual(git("--git-dir", remote, "show", "main:Formula/other.rb"), "competing change\n")
+
     def test_formula_pair_validation_and_version_guard(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "formula.rb"
@@ -51,6 +113,22 @@ class SweepTests(unittest.TestCase):
                 path.write_text(source)
                 self.assertTrue(updater.update(path, "example/project", new, "b" * 64))
                 self.assertFalse(updater.update(path, "example/project", old, "a" * 64))
+
+    def test_option_like_tag_through_workflow_entrypoint(self):
+        workflow = (ROOT / ".github/workflows/publish-homebrew.yml").read_text()
+        invocation = next(line.strip() for line in workflow.splitlines() if "python3 ../scripts/update-homebrew.py" in line)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            (root / "scripts/update-homebrew.py").write_text((ROOT / "scripts/update-homebrew.py").read_text())
+            tap = root / "tap"
+            tap.mkdir()
+            formula = tap / "formula.rb"
+            formula.write_text('url "https://github.com/example/project/archive/refs/tags/v-alpha.tar.gz"\nsha256 "' + "a" * 64 + '"\n')
+            env = dict(os.environ, FORMULA_PATH="formula.rb", GITHUB_REPOSITORY="example/project", NEW_VERSION="-beta", NEW_SHA="b" * 64)
+            result = subprocess.run(["bash", "-c", invocation], cwd=tap, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("/v-beta.tar.gz", formula.read_text())
 
     def test_failed_archive_download_never_hashes(self):
         workflow = (ROOT / ".github/workflows/publish-homebrew.yml").read_text()

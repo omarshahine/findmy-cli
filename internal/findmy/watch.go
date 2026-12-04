@@ -42,6 +42,10 @@ type WatchEvent struct {
 }
 
 func Watch(opts WatchOptions) error {
+	return watchWithPoll(opts, pollOnce)
+}
+
+func watchWithPoll(opts WatchOptions, read func(WatchKind) ([]watchRecord, error)) error {
 	if opts.Out == nil {
 		opts.Out = os.Stdout
 	}
@@ -62,7 +66,7 @@ func Watch(opts WatchOptions) error {
 	state := newWatchState(opts.Kind)
 	first := true
 	poll := func() error {
-		records, err := pollOnce(opts.Kind)
+		records, err := read(opts.Kind)
 		if err != nil {
 			return err
 		}

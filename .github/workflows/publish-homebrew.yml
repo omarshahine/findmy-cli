@@ -71,7 +71,7 @@ jobs:
           for attempt in 1 2 3 4 5; do
             git fetch origin HEAD
             git checkout --detach FETCH_HEAD
-            python3 ../scripts/update-homebrew.py "$FORMULA_PATH" "$GITHUB_REPOSITORY" "$NEW_VERSION" "$NEW_SHA"
+            python3 ../scripts/update-homebrew.py -- "$FORMULA_PATH" "$GITHUB_REPOSITORY" "$NEW_VERSION" "$NEW_SHA"
             if git diff --quiet -- "$FORMULA_PATH"; then
               echo "No formula update needed."
               exit 0

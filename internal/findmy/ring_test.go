@@ -5,7 +5,36 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
+
+func TestRingFramesRemainForInvocationCleanup(t *testing.T) {
+	dir := t.TempDir()
+	capture := func(_ *Window, shot string) error {
+		return os.WriteFile(shot, []byte("synthetic capture"), 0600)
+	}
+	ocr := func(shot string) ([]TextLine, error) {
+		if _, err := os.Stat(shot); err != nil {
+			return nil, err
+		}
+		return []TextLine{{Text: "Play Sound"}}, nil
+	}
+	for _, name := range []string{"snap.png", "scroll-find.png", "ring-scale.png"} {
+		shot := filepath.Join(dir, name)
+		if _, err := readRingFrame(&Window{}, shot, capture, ocr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(shot); err != nil {
+			t.Fatalf("capture removed before invocation cleanup: %v", err)
+		}
+	}
+	if got := pollOCRWith(&Window{}, dir, time.Second, time.Millisecond, func([]TextLine) bool { return true }, capture, ocr); got == nil {
+		t.Fatal("poll did not match")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "poll.png")); err != nil {
+		t.Fatalf("poll capture removed: %v", err)
+	}
+}
 
 func TestFindPlaySoundButtonMatchesLocalizedLabels(t *testing.T) {
 	for _, label := range []string{"Play Sound", "Émettre un son", "Ton abspielen", "サウンドを再生"} {

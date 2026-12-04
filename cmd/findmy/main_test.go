@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -222,6 +223,58 @@ func TestCaptureTerminationAndKeep(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+func TestWatchCommandSignalHelper(t *testing.T) {
+	if os.Getenv("FINDMY_WATCH_COMMAND_TEST") != "1" {
+		return
+	}
+	os.Args = []string{"findmy", "watch", "devices"}
+	runCommand(func([]string) {
+		signals := make(chan os.Signal, 1)
+		signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+		defer signal.Stop(signals)
+		dir := tmpDir(false)
+		if err := os.WriteFile(filepath.Join(dir, "synthetic.png"), []byte("synthetic"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Println(dir)
+		<-signals
+		time.Sleep(20 * time.Millisecond)
+	})
+}
+func TestWatchCommandOwnsTermination(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWatchCommandSignalHelper$")
+		cmd.Env = append(os.Environ(), "FINDMY_WATCH_COMMAND_TEST=1")
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		line, err := bufio.NewReader(stdout).ReadString(10)
+		if err != nil {
+			cmd.Wait()
+			cancel()
+			t.Fatal(err)
+		}
+		dir := strings.TrimSpace(line)
+		defer os.RemoveAll(dir)
+		if err := cmd.Process.Signal(sig); err != nil {
+			t.Fatal(err)
+		}
+		err = cmd.Wait()
+		cancel()
+		if err != nil {
+			t.Errorf("watch interrupted with %v: %v", sig, err)
+		}
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("watch command capture retained: %v", err)
 		}
 	}
 }

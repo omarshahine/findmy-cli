@@ -79,26 +79,29 @@ func imageScaleFor(w *Window, imagePath string) float64 {
 }
 
 func captureAndOCR(w *Window, tmpDir string) ([]TextLine, error) {
-	shot := filepath.Join(tmpDir, "snap.png")
-	if err := Capture(w, shot); err != nil {
+	return readRingFrame(w, filepath.Join(tmpDir, "snap.png"), Capture, OCR)
+}
+
+// The caller owns tmpDir and its lifetime, including --keep retention.
+func readRingFrame(w *Window, shot string, capture func(*Window, string) error, ocr func(string) ([]TextLine, error)) ([]TextLine, error) {
+	if err := capture(w, shot); err != nil {
 		return nil, err
 	}
-	defer os.Remove(shot)
-	return OCR(shot)
+	return ocr(shot)
 }
 
 // pollOCR captures and OCRs until match returns true or timeout elapses. It
 // exists so the caller can exit as soon as the button appears instead of
 // sleeping for the worst case on every attempt.
 func pollOCR(w *Window, tmpDir string, timeout, interval time.Duration, match func([]TextLine) bool) []TextLine {
+	return pollOCRWith(w, tmpDir, timeout, interval, match, Capture, OCR)
+}
+
+func pollOCRWith(w *Window, tmpDir string, timeout, interval time.Duration, match func([]TextLine) bool, capture func(*Window, string) error, ocr func(string) ([]TextLine, error)) []TextLine {
 	deadline := time.Now().Add(timeout)
 	shot := filepath.Join(tmpDir, "poll.png")
 	for {
-		if err := Capture(w, shot); err != nil {
-			return nil
-		}
-		lines, err := OCR(shot)
-		_ = os.Remove(shot)
+		lines, err := readRingFrame(w, shot, capture, ocr)
 		if err != nil {
 			return nil
 		}
@@ -191,15 +194,14 @@ func FindDeviceByScroll(w *Window, target, tmpDir string) (*DeviceHit, error) {
 	shot := filepath.Join(tmpDir, "scroll-find.png")
 	scale := 0.0
 	return scanDeviceFrames(target, func() ([]TextLine, int, error) {
-		if err := Capture(w, shot); err != nil {
-			return nil, 0, fmt.Errorf("capture: %w", err)
+		lines, err := readRingFrame(w, shot, Capture, OCR)
+		if err != nil {
+			return nil, 0, err
 		}
 		if scale == 0 {
 			scale = imageScaleFor(w, shot)
 		}
-		lines, err := OCR(shot)
-		_ = os.Remove(shot)
-		return lines, int(340 * scale), err
+		return lines, int(340 * scale), nil
 	}, func() error {
 		for i := 0; i < 20; i++ {
 			if err := Scroll(sidebarX, sidebarY, 10); err != nil {
@@ -276,7 +278,6 @@ func RingDevice(w *Window, device *DeviceHit, tmpDir string, dryRun bool) error 
 	scale := 2.0
 	if err := Capture(w, shot); err == nil {
 		scale = imageScaleFor(w, shot)
-		_ = os.Remove(shot)
 	}
 
 	// Fast path: the card may already be open from a previous run -- but only

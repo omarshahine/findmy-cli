@@ -23,13 +23,20 @@ import (
 	"github.com/oshahine/findmy-cli/internal/findmy/ledger"
 )
 
-func main() {
-	stopSignals := captureTerminationSignals()
-	defer stopSignals()
+func main() { runCommand(runWatch) }
+
+func runCommand(watch func([]string)) {
 	defer finishCaptures()
 	if len(os.Args) < 2 {
 		usage()
 	}
+	// Watch owns termination so its active poll and capture defers finish.
+	if os.Args[1] == "watch" {
+		watch(os.Args[2:])
+		return
+	}
+	stopSignals := captureTerminationSignals()
+	defer stopSignals()
 	switch os.Args[1] {
 	case "people":
 		runPeople(os.Args[2:])
@@ -43,8 +50,6 @@ func main() {
 		runItems(os.Args[2:])
 	case "item":
 		runItem(os.Args[2:])
-	case "watch":
-		runWatch(os.Args[2:])
 	case "log":
 		runLog(os.Args[2:])
 	case "ring":
