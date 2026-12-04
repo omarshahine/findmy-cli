@@ -1,9 +1,91 @@
 package findmy
 
 import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
+
+func TestInterruptedWatchPollHelper(t *testing.T) {
+	if os.Getenv("FINDMY_WATCH_POLL_TEST") != "1" {
+		return
+	}
+	err := watchWithPoll(WatchOptions{Kind: WatchDevices, Interval: time.Hour, Out: io.Discard}, func(WatchKind) ([]watchRecord, error) {
+		_, _, _, _, err := captureOCRWith(&Window{Width: 100}, "devices", func(_ *Window, shot string) error {
+			if err := os.WriteFile(shot, []byte("synthetic capture"), 0600); err != nil {
+				return err
+			}
+			fmt.Println(shot)
+			for {
+				if _, err := os.Stat(os.Getenv("FINDMY_WATCH_POLL_CONTINUE")); err == nil {
+					return nil
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}, func(string) ([]TextLine, error) { return nil, nil })
+		if err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(os.Getenv("FINDMY_WATCH_POLL_FINISHED"), []byte("finished"), 0600); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInterruptedWatchFinishesActiveCapture(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			dir := t.TempDir()
+			proceed, finished := filepath.Join(dir, "continue"), filepath.Join(dir, "finished")
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestInterruptedWatchPollHelper$")
+			cmd.Env = append(os.Environ(), "FINDMY_WATCH_POLL_TEST=1", "FINDMY_WATCH_POLL_CONTINUE="+proceed, "FINDMY_WATCH_POLL_FINISHED="+finished)
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			line, err := bufio.NewReader(stdout).ReadString('\n')
+			if err != nil {
+				cmd.Wait()
+				t.Fatal(err)
+			}
+			shot := strings.TrimSpace(line)
+			defer os.RemoveAll(filepath.Dir(shot))
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(proceed, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Wait(); err != nil {
+				t.Fatalf("interrupted watch: %v", err)
+			}
+			if _, err := os.Stat(finished); err != nil {
+				t.Fatalf("active poll did not finish: %v", err)
+			}
+			if _, err := os.Stat(filepath.Dir(shot)); !os.IsNotExist(err) {
+				t.Fatalf("capture directory survived: %v", err)
+			}
+		})
+	}
+}
 
 type watchEventSummary struct {
 	Event   string
@@ -179,4 +261,26 @@ func summarizeWatchEvents(events []WatchEvent) []watchEventSummary {
 		})
 	}
 	return summaries
+}
+
+func TestCaptureDirectoriesArePrivateAndCleaned(t *testing.T) {
+	var previous string
+	for i := 0; i < 2; i++ {
+		path, _, _, _, err := captureOCRWith(&Window{Width: 100}, "devices", func(_ *Window, path string) error {
+			if info, err := os.Stat(filepath.Dir(path)); err != nil || info.Mode().Perm() != 0700 {
+				t.Fatalf("private directory: %v %v", info, err)
+			}
+			return nil
+		}, func(string) ([]TextLine, error) { return nil, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if path == previous {
+			t.Fatal("captures share a path")
+		}
+		previous = path
+		if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
+			t.Fatalf("directory retained: %v", err)
+		}
+	}
 }

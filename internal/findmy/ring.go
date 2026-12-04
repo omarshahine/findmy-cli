@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -78,27 +79,26 @@ func imageScaleFor(w *Window, imagePath string) float64 {
 	return scale
 }
 
-func captureAndOCR(w *Window, tmpDir string) ([]TextLine, error) {
-	shot := filepath.Join(tmpDir, "snap.png")
-	if err := Capture(w, shot); err != nil {
+// The caller owns tmpDir and its lifetime, including --keep retention.
+func readRingFrame(w *Window, shot string, capture func(*Window, string) error, ocr func(string) ([]TextLine, error)) ([]TextLine, error) {
+	if err := capture(w, shot); err != nil {
 		return nil, err
 	}
-	defer os.Remove(shot)
-	return OCR(shot)
+	return ocr(shot)
 }
 
 // pollOCR captures and OCRs until match returns true or timeout elapses. It
 // exists so the caller can exit as soon as the button appears instead of
 // sleeping for the worst case on every attempt.
 func pollOCR(w *Window, tmpDir string, timeout, interval time.Duration, match func([]TextLine) bool) []TextLine {
+	return pollOCRWith(w, tmpDir, timeout, interval, match, Capture, OCR)
+}
+
+func pollOCRWith(w *Window, tmpDir string, timeout, interval time.Duration, match func([]TextLine) bool, capture func(*Window, string) error, ocr func(string) ([]TextLine, error)) []TextLine {
 	deadline := time.Now().Add(timeout)
 	shot := filepath.Join(tmpDir, "poll.png")
 	for {
-		if err := Capture(w, shot); err != nil {
-			return nil
-		}
-		lines, err := OCR(shot)
-		_ = os.Remove(shot)
+		lines, err := readRingFrame(w, shot, capture, ocr)
 		if err != nil {
 			return nil
 		}
@@ -182,35 +182,84 @@ func FindDeviceByScroll(w *Window, target, tmpDir string) (*DeviceHit, error) {
 	sidebarY := w.Y + w.Height/2
 
 	for i := 0; i < 20; i++ {
-		_ = Scroll(sidebarX, sidebarY, 10)
+		if err := Scroll(sidebarX, sidebarY, 10); err != nil {
+			return nil, err
+		}
 	}
 	time.Sleep(500 * time.Millisecond)
 
 	shot := filepath.Join(tmpDir, "scroll-find.png")
 	scale := 0.0
-	for pass := 0; pass < 20; pass++ {
-		if err := Capture(w, shot); err != nil {
-			return nil, fmt.Errorf("capture: %w", err)
+	return scanDeviceFrames(target, func() ([]TextLine, int, error) {
+		lines, err := readRingFrame(w, shot, Capture, OCR)
+		if err != nil {
+			return nil, 0, err
 		}
-		// Read the scale off the file while it still exists; OCR and removal
-		// both come after.
 		if scale == 0 {
 			scale = imageScaleFor(w, shot)
 		}
-		lines, err := OCR(shot)
-		_ = os.Remove(shot)
-		if err != nil {
-			return nil, fmt.Errorf("ocr: %w", err)
+		return lines, int(340 * scale), nil
+	}, func() error {
+		for i := 0; i < 20; i++ {
+			if err := Scroll(sidebarX, sidebarY, 10); err != nil {
+				return err
+			}
 		}
-
-		if hit := matchSidebarDevice(lines, target, int(340*scale)); hit != nil {
-			return hit, nil
+		time.Sleep(500 * time.Millisecond)
+		return nil
+	}, func() error {
+		if err := Scroll(sidebarX, sidebarY, -5); err != nil {
+			return err
 		}
-
-		_ = Scroll(sidebarX, sidebarY, -5)
 		time.Sleep(400 * time.Millisecond)
-	}
+		return nil
+	})
+}
 
+func scanDeviceFrames(target string, read func() ([]TextLine, int, error), rewind, advance func() error) (*DeviceHit, error) {
+	fallback := ""
+	for phase := 0; phase < 2; phase++ {
+		var previous []DeviceHit
+		settled := false
+		for page := 0; page < 20; page++ {
+			lines, right, err := read()
+			if err != nil {
+				return nil, err
+			}
+			want := target
+			if phase == 1 {
+				want = fallback
+			}
+			if hit := matchSidebarDevice(lines, want, right); hit != nil {
+				if strings.EqualFold(hit.Name, strings.TrimSpace(want)) {
+					return hit, nil
+				}
+				if phase == 0 && fallback == "" {
+					fallback = hit.Name
+				}
+			}
+			sidebar := scanDeviceRows(lines, right)
+			if page > 0 && sameDeviceRows(previous, sidebar, max(4, right/100)) {
+				settled = true
+				break
+			}
+			previous = sidebar
+			if page < 19 {
+				if err := advance(); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if !settled {
+			return nil, fmt.Errorf("device search incomplete: sidebar did not settle within the 20-frame capture budget")
+		}
+		if phase == 1 || fallback == "" {
+			break
+		}
+		if err := rewind(); err != nil {
+			return nil, err
+		}
+	}
 	return nil, fmt.Errorf("device %q not found after scrolling the whole list", target)
 }
 
@@ -237,17 +286,10 @@ func RingDevice(w *Window, device *DeviceHit, tmpDir string, dryRun bool) error 
 	scale := 2.0
 	if err := Capture(w, shot); err == nil {
 		scale = imageScaleFor(w, shot)
-		_ = os.Remove(shot)
 	}
 
-	// Fast path: the card may already be open from a previous run -- but only
-	// if it is THIS device's card. A card left open for another device shows
-	// its own Play Sound button, and clicking that rings the wrong thing.
-	if lines, err := captureAndOCR(w, tmpDir); err == nil {
-		if btn := findPlaySoundButton(lines); btn != nil && cardShowsDevice(lines, device.Name, int(340*scale)) {
-			return clickOrDryRun(w, btn, scale, dryRun)
-		}
-	}
+	// Always select the requested row first. A matching map label cannot
+	// establish that an already open card belongs to this device.
 
 	screenX := w.X + int(float64(device.NameX)/scale)
 	screenY := w.Y + int(float64(device.NameY)/scale) + 8
@@ -271,9 +313,9 @@ func RingDevice(w *Window, device *DeviceHit, tmpDir string, dryRun bool) error 
 		lines := pollOCR(w, tmpDir,
 			time.Duration(2000+attempt*500)*time.Millisecond,
 			300*time.Millisecond,
-			func(lines []TextLine) bool { return findPlaySoundButton(lines) != nil })
+			func(lines []TextLine) bool { return verifiedPlaySoundButton(lines, device.Name, int(340*scale)) != nil })
 		if lines != nil {
-			button = findPlaySoundButton(lines)
+			button = verifiedPlaySoundButton(lines, device.Name, int(340*scale))
 			break
 		}
 	}
@@ -297,7 +339,7 @@ func cardShowsDevice(lines []TextLine, name string, sidebarRightPx int) bool {
 		if l.X < sidebarRightPx {
 			continue // sidebar, not the card
 		}
-		if strings.Contains(strings.ToLower(strings.TrimSpace(l.Text)), want) {
+		if strings.ToLower(strings.TrimSpace(l.Text)) == want {
 			return true
 		}
 	}
@@ -318,4 +360,80 @@ func clickOrDryRun(w *Window, btn *TextLine, scale float64, dryRun bool) error {
 		return fmt.Errorf("click play sound: %w", err)
 	}
 	return nil
+}
+
+// Check the exact heading/control column after selecting the device row.
+// An intervening competing heading makes a matching map label insufficient.
+func verifiedPlaySoundButton(lines []TextLine, name string, sidebarRightPx int) *TextLine {
+	for _, title := range lines {
+		if title.X < sidebarRightPx || !strings.EqualFold(strings.TrimSpace(title.Text), strings.TrimSpace(name)) {
+			continue
+		}
+		for i := range lines {
+			button := &lines[i]
+			if button.X < sidebarRightPx || button.Y <= title.Y || button.Y-title.Y > sidebarRightPx {
+				continue
+			}
+			tolerance := sidebarRightPx / 2
+			if button.X > title.X+title.Width+tolerance || button.X+button.Width < title.X-tolerance {
+				continue
+			}
+			if findPlaySoundButton([]TextLine{*button}) != nil {
+				competing := false
+				for _, other := range lines {
+					if other.Y > title.Y && other.Y < button.Y && other.Height >= title.Height &&
+						abs(other.X-title.X) <= tolerance && strings.TrimSpace(other.Text) != "" &&
+						!strings.EqualFold(strings.TrimSpace(other.Text), strings.TrimSpace(name)) {
+						competing = true
+						break
+					}
+				}
+				if !competing {
+					return button
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// Reuse sidebar grouping so changing status and distance text do not become
+// row identities. Single-line edge rows still provide a conservative fallback.
+func scanDeviceRows(lines []TextLine, right int) []DeviceHit {
+	var sidebar []TextLine
+	for _, line := range lines {
+		if line.X+line.Width/2 < right {
+			sidebar = append(sidebar, line)
+		}
+	}
+	sort.SliceStable(sidebar, func(i, j int) bool { return sidebar[i].Y < sidebar[j].Y })
+	var rows []DeviceHit
+	for _, entry := range parseSidebarEntries(sidebar, true) {
+		if hit := matchSidebarDevice(sidebar, entry.Name, right); hit != nil {
+			rows = append(rows, *hit)
+		}
+	}
+	if len(rows) > 0 {
+		return rows
+	}
+	skip := GetAppStrings().SkipWords()
+	for _, line := range sidebar {
+		name := strings.TrimSpace(line.Text)
+		if name == "" || skip[name] || strings.Contains(name, "•") || isDistance(name) || isBattery(name) || popupStatusText(name) {
+			continue
+		}
+		rows = append(rows, DeviceHit{Name: name, NameX: line.X, NameY: line.Y})
+	}
+	return rows
+}
+func sameDeviceRows(a, b []DeviceHit, tolerance int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !strings.EqualFold(a[i].Name, b[i].Name) || abs(a[i].NameX-b[i].NameX) > tolerance || abs(a[i].NameY-b[i].NameY) > tolerance {
+			return false
+		}
+	}
+	return true
 }

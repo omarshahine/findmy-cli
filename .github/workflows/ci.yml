@@ -22,6 +22,7 @@ jobs:
         # current macOS refuses to run them. Homebrew builds with current Go too.
         with:
           go-version: stable
+      - run: python3 scripts/test_sweep.py
       - run: go vet ./...
       - run: go test ./...
       - run: make build
