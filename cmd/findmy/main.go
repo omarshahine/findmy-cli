@@ -9,10 +9,13 @@ import (
 	"image"
 	_ "image/png"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -21,6 +24,8 @@ import (
 )
 
 func main() {
+	stopSignals := captureTerminationSignals()
+	defer stopSignals()
 	defer finishCaptures()
 	if len(os.Args) < 2 {
 		usage()
@@ -103,8 +108,10 @@ func parseOpts(args []string) (runOpts, []string) {
 		switch a {
 		case "--json", "-json":
 			o.json = true
-		case "--keep", "-keep":
+		case "--keep", "-keep", "--keep=true", "-keep=true":
 			o.keep = true
+		case "--keep=false", "-keep=false":
+			o.keep = false
 		case "--no-log", "-no-log":
 			o.noLog = true
 		case "--zoom", "-zoom":
@@ -205,14 +212,26 @@ func parseWatchInterval(text string) (time.Duration, error) {
 }
 
 var captureDir string
+var captureKeep bool
+var captureMu sync.Mutex
 
-func tmpDir() string {
+func tmpDir(keep bool) string {
+	dir, err := privateCaptureDirectory(keep)
+	must(err)
+	return dir
+}
+func privateCaptureDirectory(keep bool) (string, error) {
+	captureMu.Lock()
+	defer captureMu.Unlock()
 	if captureDir == "" {
 		var err error
 		captureDir, err = os.MkdirTemp("", "findmy-cli-")
-		must(err)
+		if err != nil {
+			return "", err
+		}
+		captureKeep = keep
 	}
-	return captureDir
+	return captureDir, nil
 }
 
 func runPeople(args []string) {
@@ -220,7 +239,7 @@ func runPeople(args []string) {
 
 	w, err := findmy.PreparePeople()
 	must(err)
-	shot := filepath.Join(tmpDir(), "people.png")
+	shot := filepath.Join(tmpDir(opts.keep), "people.png")
 	defer cleanup(shot, opts.keep)
 	people := readSidebar(w, shot, "People", findmy.ParsePeople,
 		func(r findmy.Person) string { return r.Name })
@@ -252,7 +271,7 @@ func runDevices(args []string) {
 
 	w, err := findmy.PrepareDevices()
 	must(err)
-	shot := filepath.Join(tmpDir(), "devices.png")
+	shot := filepath.Join(tmpDir(opts.keep), "devices.png")
 	defer cleanup(shot, opts.keep)
 	devices := readSidebar(w, shot, "Devices", findmy.ParseDevices,
 		func(r findmy.Device) string { return r.Name })
@@ -287,7 +306,7 @@ func runItems(args []string) {
 
 	w, err := findmy.PrepareItems()
 	must(err)
-	shot := filepath.Join(tmpDir(), "items.png")
+	shot := filepath.Join(tmpDir(opts.keep), "items.png")
 	defer cleanup(shot, opts.keep)
 	items := readSidebar(w, shot, "Items", findmy.ParseItems,
 		func(r findmy.Item) string { return r.Name })
@@ -327,7 +346,7 @@ func runDevice(args []string) {
 
 	w, err := findmy.PrepareDevices()
 	must(err)
-	shot := filepath.Join(tmpDir(), "devices.png")
+	shot := filepath.Join(tmpDir(opts.keep), "devices.png")
 	must(findmy.Capture(w, shot))
 	defer cleanup(shot, opts.keep)
 
@@ -363,7 +382,7 @@ func runDevice(args []string) {
 			fmt.Fprintf(os.Stderr, "could not locate sidebar row for %q\n", match.Name)
 			exit(1)
 		}
-		detailShot := filepath.Join(tmpDir(), "device-detail.png")
+		detailShot := filepath.Join(tmpDir(opts.keep), "device-detail.png")
 		must(enrichWithDetailPane(w, shot, detailShot, nameLine, sidebarRightPx, opts.keep, match.Name, func(precise, city, region, postal string) {
 			match.PreciseAddress = precise
 			match.City = city
@@ -405,7 +424,7 @@ func runItem(args []string) {
 
 	w, err := findmy.PrepareItems()
 	must(err)
-	shot := filepath.Join(tmpDir(), "items.png")
+	shot := filepath.Join(tmpDir(opts.keep), "items.png")
 	must(findmy.Capture(w, shot))
 	defer cleanup(shot, opts.keep)
 
@@ -441,7 +460,7 @@ func runItem(args []string) {
 		if !ok {
 			must(fmt.Errorf("could not locate sidebar row for %q", match.Name))
 		}
-		detailShot := filepath.Join(tmpDir(), "item-detail.png")
+		detailShot := filepath.Join(tmpDir(opts.keep), "item-detail.png")
 		must(enrichWithDetailPane(w, shot, detailShot, nameLine, sidebarRightPx, opts.keep, match.Name, func(precise, city, region, postal string) {
 			match.PreciseAddress, match.City, match.Region, match.PostalCode = precise, city, region, postal
 		}))
@@ -712,7 +731,7 @@ func runPerson(args []string) {
 
 	w, err := findmy.PreparePeople()
 	must(err)
-	shot := filepath.Join(tmpDir(), "people.png")
+	shot := filepath.Join(tmpDir(opts.keep), "people.png")
 	must(findmy.Capture(w, shot))
 	defer cleanup(shot, opts.keep)
 
@@ -748,7 +767,7 @@ func runPerson(args []string) {
 			fmt.Fprintf(os.Stderr, "could not locate sidebar row for %q\n", match.Name)
 			exit(1)
 		}
-		detailShot := filepath.Join(tmpDir(), "person-detail.png")
+		detailShot := filepath.Join(tmpDir(opts.keep), "person-detail.png")
 		must(enrichWithDetailPane(w, shot, detailShot, nameLine, sidebarRightPx, opts.keep, match.Name, func(precise, city, region, postal string) {
 			match.PreciseAddress = precise
 			match.City = city
@@ -1044,13 +1063,13 @@ func ring(target string, opts runOpts) error {
 		return err
 	}
 
-	match, err := findmy.FindDeviceByScroll(w, resolved, tmpDir())
+	match, err := findmy.FindDeviceByScroll(w, resolved, tmpDir(opts.keep))
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "Found: %s\n", match.Name)
 
-	if err := findmy.RingDevice(w, match, tmpDir(), !opts.confirm); err != nil {
+	if err := findmy.RingDevice(w, match, tmpDir(opts.keep), !opts.confirm); err != nil {
 		return err
 	}
 
@@ -1152,20 +1171,13 @@ func must(err error) {
 	}
 }
 
-func hasKeepFlag(args []string) bool {
-	for _, a := range args {
-		if a == "--keep" || a == "-keep" || a == "--keep=true" || a == "-keep=true" {
-			return true
-		}
-	}
-	return false
-}
-
 func finishCaptures() {
+	captureMu.Lock()
+	defer captureMu.Unlock()
 	if captureDir == "" {
 		return
 	}
-	if hasKeepFlag(os.Args[1:]) {
+	if captureKeep {
 		fmt.Fprintln(os.Stderr, "screenshots retained in", captureDir)
 	} else {
 		_ = os.RemoveAll(captureDir)
@@ -1173,3 +1185,17 @@ func finishCaptures() {
 	captureDir = ""
 }
 func exit(code int) { finishCaptures(); os.Exit(code) }
+
+func captureTerminationSignals() func() {
+	signals := make(chan os.Signal, 1)
+	done := make(chan struct{})
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		select {
+		case sig := <-signals:
+			exit(128 + int(sig.(syscall.Signal)))
+		case <-done:
+		}
+	}()
+	return func() { signal.Stop(signals); close(done) }
+}

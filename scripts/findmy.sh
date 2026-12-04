@@ -12,21 +12,11 @@ BIN="$ROOT/bin/findmy"
 HELPER="$ROOT/bin/findmy-helper"
 
 if [[ ! -x "$BIN" || ! -x "$HELPER" ]]; then
-    # mkdir is atomic on macOS and Linux. Bound the wait so an interrupted
-    # builder cannot leave future invocations hanging forever.
-    lock="$ROOT/.findmy-build-lock"
-    acquired=false
-    for ((attempt=0; attempt<120; attempt++)); do
-        if mkdir "$lock" 2>/dev/null; then acquired=true; break; fi
-        sleep 1
-    done
-    if [[ "$acquired" != true ]]; then
-        echo "findmy: build lock unavailable; check for an interrupted build" >&2
-        exit 1
-    fi
-    trap 'rmdir "$lock"' EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    # flock is released by the kernel on process death. Keep descriptor 9
+    # open in this shell and its build children until the build completes.
+    # Perl supplies flock on macOS, where there is no flock command.
+    exec 9>"$ROOT/.findmy-build.lock"
+    perl -e '$SIG{ALRM} = sub { die "findmy: build lock timed out\n" }; alarm 120; flock(STDIN, 2) or die "findmy: lock failed: $!\n";' <&9
     if [[ ! -x "$BIN" || ! -x "$HELPER" ]]; then
         echo "findmy: building binaries (first run)..." >&2
         if ! command -v go >/dev/null 2>&1; then
@@ -39,8 +29,7 @@ if [[ ! -x "$BIN" || ! -x "$HELPER" ]]; then
         fi
         ( cd "$ROOT" && make ) >&2
     fi
-    rmdir "$lock"
-    trap - EXIT INT TERM
+    exec 9>&-
 fi
 
 # Ensure the Go CLI can find its sibling helper regardless of cwd.

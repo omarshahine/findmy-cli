@@ -11,3 +11,4 @@ openclaw/reports/
 .clawpatch/
 
 .findmy-build-lock/
+.findmy-build.lock

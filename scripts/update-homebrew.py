@@ -6,12 +6,17 @@ from pathlib import Path
 
 
 def version_key(version):
-    match = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?", version)
-    if not match:
-        raise ValueError("unsupported release version")
-    pre = match[4]
-    parts = tuple((0, int(p)) if p.isdigit() else (1, p) for p in (pre or "").split("."))
-    return tuple(map(int, match.group(1, 2, 3))), pre is None, parts
+    # The workflow accepts v*, including short numeric and named releases.
+    # Normalize trailing zero components, then compare digit runs numerically.
+    core, separator, pre = version.split("+", 1)[0].partition("-")
+    if re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", core):
+        components = [int(part) for part in core.split(".")]
+        while len(components) > 1 and components[-1] == 0:
+            components.pop()
+        core = ".".join(map(str, components))
+    natural = tuple((1, int(p)) if p.isascii() and p.isdigit() else (0, p.casefold()) for p in re.findall(r"[0-9]+|[^0-9]+", core))
+    parts = tuple((0, int(p)) if p.isascii() and p.isdigit() else (1, p) for p in pre.split("."))
+    return natural, not separator, parts
 
 
 def update(path, repository, version, checksum):
@@ -19,7 +24,7 @@ def update(path, repository, version, checksum):
     if not re.fullmatch(r"[0-9a-f]{64}", checksum):
         raise ValueError("invalid SHA-256")
     text = path.read_text()
-    pattern = re.compile(r'(?m)^(?P<indent>[ \t]*)url "https://github.com/' + re.escape(repository) + r'/archive/refs/tags/v(?P<version>[^"\s]+)\.tar\.gz"[ \t]*\n(?P<shaindent>[ \t]*)sha256 "[0-9a-f]{64}"[ \t]*$')
+    pattern = re.compile(r'(?m)^(?P<indent>[ \t]*)url "https://github.com/' + re.escape(repository) + r'/archive/refs/tags/v(?P<version>[^"\s]*)\.tar\.gz"[ \t]*\n(?P<shaindent>[ \t]*)sha256 "[0-9a-f]{64}"[ \t]*$')
     matches = list(pattern.finditer(text))
     if len(matches) != 1:
         raise ValueError("expected exactly one adjacent source URL/checksum pair")

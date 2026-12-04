@@ -57,3 +57,18 @@ func TestSweepMemoryPool(t *testing.T) {
 		t.Fatal("memory ledger must use one connection")
 	}
 }
+
+func TestUnicodeLiteralSubstring(t *testing.T) {
+	l, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err := l.Append(context.Background(), []Observation{{Ts: time.Now(), Kind: "devices", Name: "test unité_%"}}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := l.Query(context.Background(), QueryOptions{Name: "UNITÉ_%"})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("Unicode substring: %+v, %v", rows, err)
+	}
+}

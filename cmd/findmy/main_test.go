@@ -1,8 +1,15 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -121,16 +128,100 @@ func TestParseWatchOptsRejectsNonPositiveInterval(t *testing.T) {
 
 func TestPrivateCaptureDirectory(t *testing.T) {
 	captureDir = ""
-	first := tmpDir()
+	first := tmpDir(false)
 	defer os.RemoveAll(first)
 	if info, err := os.Stat(first); err != nil || info.Mode().Perm() != 0700 {
 		t.Fatalf("private directory: %v %v", info, err)
 	}
 	captureDir = ""
-	second := tmpDir()
+	second := tmpDir(false)
 	defer os.RemoveAll(second)
 	defer func() { captureDir = "" }()
 	if first == second {
 		t.Fatal("invocations share a capture directory")
+	}
+}
+
+func TestKeepBooleanAssignment(t *testing.T) {
+	for _, flag := range []string{"--keep=true", "-keep=true"} {
+		opts, positional := parseOpts([]string{flag})
+		if !opts.keep || len(positional) != 0 {
+			t.Fatalf("%s: %+v, %v", flag, opts, positional)
+		}
+	}
+}
+
+func TestCaptureLifecycleHelper(t *testing.T) {
+	if os.Getenv("FINDMY_CAPTURE_TEST") != "1" {
+		return
+	}
+	stop := captureTerminationSignals()
+	defer stop()
+	defer finishCaptures()
+	args := strings.Fields(os.Getenv("FINDMY_CAPTURE_ARGS"))
+	opts, _ := parseOpts(args)
+	dir := tmpDir(opts.keep)
+	shot := filepath.Join(dir, "synthetic.png")
+	if err := os.WriteFile(shot, []byte("synthetic capture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if len(args) > 0 {
+		cleanup(shot, opts.keep)
+	}
+	fmt.Println(dir)
+	for {
+		time.Sleep(time.Second)
+	}
+}
+func TestCaptureTerminationAndKeep(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		for _, flag := range []string{"", "--keep=true", "-keep=true"} {
+			t.Run(fmt.Sprintf("%d/%s", sig, flag), func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCaptureLifecycleHelper$")
+				cmd.Env = append(os.Environ(), "FINDMY_CAPTURE_TEST=1", "FINDMY_CAPTURE_ARGS="+flag)
+				stdout, err := cmd.StdoutPipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				var stderr strings.Builder
+				cmd.Stderr = &stderr
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				line, err := bufio.NewReader(stdout).ReadString(10)
+				if err != nil {
+					cmd.Wait()
+					t.Fatalf("capture readiness: %v %s", err, stderr.String())
+				}
+				dir := strings.TrimSpace(line)
+				defer os.RemoveAll(dir)
+				if _, err := os.Stat(filepath.Join(dir, "synthetic.png")); err != nil {
+					cmd.Process.Kill()
+					cmd.Wait()
+					t.Fatalf("capture missing before signal: %v", err)
+				}
+				if err := cmd.Process.Signal(sig); err != nil {
+					t.Fatal(err)
+				}
+				err = cmd.Wait()
+				if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 128+int(sig) {
+					t.Fatalf("signal exit: %v, %s", err, stderr.String())
+				}
+				if flag == "" {
+					if _, err := os.Stat(dir); !os.IsNotExist(err) {
+						t.Fatalf("capture directory survived interruption: %v", err)
+					}
+				} else {
+					if _, err := os.Stat(filepath.Join(dir, "synthetic.png")); err != nil {
+						t.Fatal(err)
+					}
+					if !strings.Contains(stderr.String(), "screenshots retained in "+dir) {
+						t.Fatalf("missing retained path: %s", stderr.String())
+					}
+				}
+			})
+		}
 	}
 }

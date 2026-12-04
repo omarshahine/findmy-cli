@@ -186,7 +186,7 @@ func (l *Ledger) query(ctx context.Context, opts QueryOptions, exactName bool) (
 			args = append(args, opts.Name)
 		} else {
 			where = append(where, "instr(lower(name), lower(?)) > 0")
-			args = append(args, opts.Name)
+			args = append(args, strings.ToLower(opts.Name))
 		}
 	}
 	if opts.Kind != "" {
