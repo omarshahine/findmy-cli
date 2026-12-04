@@ -6,6 +6,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"image"
+	_ "image/png"
 	"os"
 	"path/filepath"
 	"sort"
@@ -62,7 +64,7 @@ Usage:
   findmy devices [--json] [--keep]
   findmy device  <name> [--json] [--keep] [--zoom]
   findmy items   [--json] [--keep]
-  findmy item    <name> [--json] [--keep]
+  findmy item    <name> [--json] [--keep] [--zoom]
   findmy watch   <people|devices|items> [--interval=5m] [--diff] [--json] [--once]
   findmy log     <name> [--kind=people|devices|items] [--since=DURATION] [--until=DURATION] [--limit=N] [--json]
   findmy ring    <device|alias> [--confirm]
@@ -73,7 +75,7 @@ Flags:
   --json           emit JSON instead of a human table
   --keep           leave debug screenshots in /tmp/findmy-cli/
   --no-log         skip writing observations to the history ledger
-  --zoom           click matched row and OCR the detail pane
+  --zoom           read the matched row's detail pane or ellipsis popup
   --interval=DUR   watch polling interval (default 5m)
   --diff           watch: emit only changed rows (default on for --json, off for human)
   --once           watch: poll once and exit
@@ -390,7 +392,7 @@ func runDevice(args []string) {
 func runItem(args []string) {
 	opts, rest := parseOpts(args)
 	if len(rest) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: findmy item <name> [--json] [--keep]")
+		fmt.Fprintln(os.Stderr, "usage: findmy item <name> [--json] [--keep] [--zoom]")
 		os.Exit(2)
 	}
 	target := strings.ToLower(strings.Join(rest, " "))
@@ -428,6 +430,17 @@ func runItem(args []string) {
 		os.Exit(1)
 	}
 
+	if opts.zoom {
+		nameLine, ok := findSidebarNameLine(lines, sidebarRightPx, textColMinPx, match.Name)
+		if !ok {
+			must(fmt.Errorf("could not locate sidebar row for %q", match.Name))
+		}
+		detailShot := filepath.Join(tmpDir(), "item-detail.png")
+		must(enrichWithDetailPane(w, shot, detailShot, nameLine, sidebarRightPx, opts.keep, match.Name, func(precise, city, region, postal string) {
+			match.PreciseAddress, match.City, match.Region, match.PostalCode = precise, city, region, postal
+		}))
+	}
+
 	if opts.json {
 		emitJSON(match)
 		return
@@ -441,6 +454,12 @@ func runItem(args []string) {
 	}
 	if match.Battery != "" {
 		fmt.Printf("  {%s}", match.Battery)
+	}
+	if match.PreciseAddress != "" {
+		fmt.Printf("\n  %s", match.PreciseAddress)
+	}
+	if match.City != "" || match.Region != "" || match.PostalCode != "" {
+		fmt.Printf("\n  %s", strings.TrimSpace(strings.Join([]string{match.City, match.Region, match.PostalCode}, " ")))
 	}
 	fmt.Println()
 }
@@ -805,6 +824,39 @@ func enrichWithDetailPane(w *findmy.Window, sidebarShotPath, detailShotPath stri
 	if err != nil && !errors.Is(err, findmy.ErrNoDetailPane) {
 		return err
 	}
+	// The redesigned selected row contains a three-dot button. Open it before
+	// accepting the legacy reading, which may contain only the coarse street.
+	f, openErr := os.Open(detailShotPath)
+	if openErr != nil {
+		return openErr
+	}
+	img, _, decodeErr := image.Decode(f)
+	f.Close()
+	if decodeErr != nil {
+		return decodeErr
+	}
+	if x, y, ok := findmy.FindDetailButton(img, lines, entityName, sidebarRightPx); ok {
+		sx, sy := windowPointFromImagePoint(w, detailShotPath, x, y)
+		if err := findmy.Click(sx, sy); err != nil {
+			return fmt.Errorf("open detail popup: %w", err)
+		}
+		time.Sleep(zoomDelay())
+		if err := findmy.Capture(w, detailShotPath); err != nil {
+			return err
+		}
+		popupLines, err := findmy.OCR(detailShotPath)
+		if err != nil {
+			return err
+		}
+		// Only a newly rendered heading can establish that the popup opened.
+		// A no-op click must not turn the sidebar or a map callout into an address.
+		if findmy.PopupOpened(lines, popupLines, entityName) {
+			if address := findmy.ExtractPopupAddress(popupLines, entityName); address != "" {
+				apply(address, "", "", "")
+				return nil
+			}
+		}
+	}
 	if precise != "" || city != "" || region != "" || postal != "" {
 		apply(precise, city, region, postal)
 		return nil
@@ -818,10 +870,8 @@ func enrichWithDetailPane(w *findmy.Window, sidebarShotPath, detailShotPath stri
 
 func warnNoPreciseAddress(entityName string) {
 	fmt.Fprintf(os.Stderr, "warning: --zoom read no precise address for %q.\n", entityName)
-	fmt.Fprintln(os.Stderr, "         This zoom path reads the pane or map callout after selecting a row;")
-	fmt.Fprintln(os.Stderr, "         it does not open an ellipsis detail card. Such a card may contain a")
-	fmt.Fprintln(os.Stderr, "         fuller address on newer layouts. See issue #29. The coarse sidebar")
-	fmt.Fprintln(os.Stderr, "         location is retained; map labels are not used as a precise address.")
+	fmt.Fprintln(os.Stderr, "         No readable address was found in the detail pane or ellipsis popup.")
+	fmt.Fprintln(os.Stderr, "         The coarse sidebar location is retained; map labels are not used.")
 }
 
 func zoomDelay() time.Duration {
