@@ -6,6 +6,12 @@ import (
 	"strings"
 )
 
+// Escape dismisses the detail sheet opened by --zoom.
+func Escape() error {
+	_, err := runHelper("escape")
+	return err
+}
+
 // PopupOpened requires a new, larger heading than the selected sidebar row.
 // Find My's modal detail sheet uses a prominent title (issue #29).
 func PopupOpened(before, after []TextLine, name string) bool {
@@ -33,15 +39,16 @@ func FindDetailButton(img image.Image, lines []TextLine, name string, sidebarRig
 			continue
 		}
 		for r := max(1, h.Height/14); r <= max(1, h.Height/7); r++ {
-			spacing := 4 * r
-			for y := max(img.Bounds().Min.Y+r*3, h.Y); y < min(img.Bounds().Max.Y-r*3, h.Y+h.Height); y++ {
-				for x := max(img.Bounds().Min.X+spacing+r*3, h.X+h.Width+spacing); x < min(img.Bounds().Max.X-spacing-r*3, sidebarRight-spacing-r*3); x++ {
-					if !dotAt(img, x-spacing, y, r) || !dotAt(img, x, y, r) || !dotAt(img, x+spacing, y, r) {
-						continue
-					}
-					p := image.Pt(x, y)
-					if len(hits) == 0 || abs(hits[0].X-x)+abs(hits[0].Y-y) > h.Height/2 {
-						hits = append(hits, p)
+			for spacing := 3 * r; spacing <= 5*r; spacing++ {
+				for y := max(img.Bounds().Min.Y+r*3, h.Y); y < min(img.Bounds().Max.Y-r*3, h.Y+h.Height); y++ {
+					for x := max(img.Bounds().Min.X+spacing+r*3, h.X+h.Width+spacing); x < min(img.Bounds().Max.X-spacing-r*3, sidebarRight-spacing-r*3); x++ {
+						if !dotAt(img, x-spacing, y, r) || !dotAt(img, x, y, r) || !dotAt(img, x+spacing, y, r) {
+							continue
+						}
+						p := image.Pt(x, y)
+						if len(hits) == 0 || abs(hits[0].X-x)+abs(hits[0].Y-y) > h.Height/2 {
+							hits = append(hits, p)
+						}
 					}
 				}
 			}

@@ -827,36 +827,38 @@ func enrichWithDetailPane(w *findmy.Window, sidebarShotPath, detailShotPath stri
 	// The redesigned selected row contains a three-dot button. Open it before
 	// accepting the legacy reading, which may contain only the coarse street.
 	f, openErr := os.Open(detailShotPath)
-	if openErr != nil {
-		return openErr
-	}
-	img, _, decodeErr := image.Decode(f)
-	f.Close()
-	if decodeErr != nil {
-		return decodeErr
-	}
-	if x, y, ok := findmy.FindDetailButton(img, lines, entityName, sidebarRightPx); ok {
-		sx, sy := windowPointFromImagePoint(w, detailShotPath, x, y)
-		if err := findmy.Click(sx, sy); err != nil {
-			return fmt.Errorf("open detail popup: %w", err)
-		}
-		time.Sleep(zoomDelay())
-		if err := findmy.Capture(w, detailShotPath); err != nil {
-			return err
-		}
-		popupLines, err := findmy.OCR(detailShotPath)
-		if err != nil {
-			return err
-		}
-		// Only a newly rendered heading can establish that the popup opened.
-		// A no-op click must not turn the sidebar or a map callout into an address.
-		if findmy.PopupOpened(lines, popupLines, entityName) {
-			if address := findmy.ExtractPopupAddress(popupLines, entityName); address != "" {
-				apply(address, "", "", "")
-				return nil
+	if openErr == nil {
+		img, _, decodeErr := image.Decode(f)
+		f.Close()
+		if decodeErr == nil {
+			if x, y, ok := findmy.FindDetailButton(img, lines, entityName, sidebarRightPx); ok {
+				sx, sy := windowPointFromImagePoint(w, detailShotPath, x, y)
+				readPath := detailShotPath
+				closedPath := detailShotPath + ".closed.png"
+				defer cleanup(closedPath, keep)
+				read := func() ([]findmy.TextLine, error) {
+					time.Sleep(zoomDelay())
+					if err := findmy.Capture(w, readPath); err != nil {
+						return nil, err
+					}
+					return findmy.OCR(readPath)
+				}
+				escape := func() error {
+					readPath = closedPath
+					return findmy.Escape()
+				}
+				address, err := readDetailPopup(lines, entityName, func() error { return findmy.Click(sx, sy) }, read, escape)
+				if err != nil {
+					return err
+				}
+				if address != "" {
+					apply(address, city, region, postal)
+					return nil
+				}
 			}
 		}
 	}
+
 	if precise != "" || city != "" || region != "" || postal != "" {
 		apply(precise, city, region, postal)
 		return nil
@@ -866,6 +868,33 @@ func enrichWithDetailPane(w *findmy.Window, sidebarShotPath, detailShotPath stri
 	// instead — the one thing --zoom must never do is invent an address.
 	warnNoPreciseAddress(entityName)
 	return nil
+}
+
+// readDetailPopup always dismisses a popup it attempted to open, including
+// capture/OCR failures, and verifies that the enlarged heading is gone.
+func readDetailPopup(before []findmy.TextLine, name string, open func() error, read func() ([]findmy.TextLine, error), escape func() error) (address string, err error) {
+	if err = open(); err != nil {
+		return "", fmt.Errorf("open detail popup: %w", err)
+	}
+	defer func() {
+		if closeErr := escape(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close detail popup: %w", closeErr))
+			return
+		}
+		lines, closeErr := read()
+		if closeErr == nil && findmy.PopupOpened(before, lines, name) {
+			closeErr = errors.New("detail popup remained open after Escape")
+		}
+		err = errors.Join(err, closeErr)
+	}()
+	lines, err := read()
+	if err != nil {
+		return "", err
+	}
+	if findmy.PopupOpened(before, lines, name) {
+		return findmy.ExtractPopupAddress(lines, name), nil
+	}
+	return "", nil
 }
 
 func warnNoPreciseAddress(entityName string) {

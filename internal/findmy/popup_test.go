@@ -79,6 +79,22 @@ func TestFindDetailButtonIssue29(t *testing.T) {
 	if _, _, ok := FindDetailButton(img, lines, "Other Item", img.Bounds().Dx()); ok {
 		t.Fatal("matched wrong entity")
 	}
+	// The report is a cropped/enlarged sidebar, not a full-window capture.
+	// Restore its crop offset and scale the original 1641px sidebar to the
+	// production 340pt * 2 boundary. Never widen the search into the map.
+	boundary := int(SidebarRightPt * 2)
+	scale := float64(boundary) / 1641
+	full := image.NewGray(image.Rect(0, 0, boundary, int(640*scale)))
+	for y := 0; y < int(float64(img.Bounds().Dy())*scale); y++ {
+		for x := 0; x < int(float64(img.Bounds().Dx())*scale); x++ {
+			full.SetGray(x+int(240*scale), y+int(85*scale), color.Gray{Y: uint8(brightness(img, int(float64(x)/scale), int(float64(y)/scale)))})
+		}
+	}
+	line := TextLine{Text: "Wallet Power Bank", X: int(269 * scale), Y: int(120 * scale), Width: int(480 * scale), Height: int(45 * scale)}
+	x, y, ok = FindDetailButton(full, []TextLine{line}, "Wallet Power Bank", boundary)
+	if !ok || abs(x-int(1530*scale)) > 5 || abs(y-int(141*scale)) > 5 {
+		t.Fatalf("production boundary %d: (%d,%d,%v)", boundary, x, y, ok)
+	}
 	// Exercise the same source at different backing scales and in dark mode.
 	for _, scale := range []float64{0.5, 1, 2} {
 		for _, invert := range []bool{false, true} {
