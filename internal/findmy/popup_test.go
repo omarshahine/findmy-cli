@@ -49,7 +49,7 @@ func TestPopupOpenedRequiresChangedHeading(t *testing.T) {
 }
 
 func TestExtractPopupAddressStopsAtStatusAndControls(t *testing.T) {
-	for _, status := range []string{"No location found", "Offline", "Now", "Play Sound", "5 mi away"} {
+	for _, status := range []string{"No location found", "Offline", "Now", "Play Sound", "5 mi away", "5 min. ago", "2 hours ago", "5 mi"} {
 		lines := []TextLine{
 			{Text: "Keys", X: 40, Y: 40, Height: 50},
 			{Text: status, X: 40, Y: 100, Height: 24},

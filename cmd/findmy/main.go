@@ -457,9 +457,9 @@ func runItem(args []string) {
 	}
 	if match.PreciseAddress != "" {
 		fmt.Printf("\n  %s", match.PreciseAddress)
-	}
-	if match.City != "" || match.Region != "" || match.PostalCode != "" {
-		fmt.Printf("\n  %s", strings.TrimSpace(strings.Join([]string{match.City, match.Region, match.PostalCode}, " ")))
+		if match.City != "" || match.Region != "" || match.PostalCode != "" {
+			fmt.Printf("\n  %s", strings.TrimSpace(strings.Join([]string{match.City, match.Region, match.PostalCode}, " ")))
+		}
 	}
 	fmt.Println()
 }
@@ -833,7 +833,8 @@ func enrichWithDetailPane(w *findmy.Window, sidebarShotPath, detailShotPath stri
 		if decodeErr == nil {
 			if x, y, ok := findmy.FindDetailButton(img, lines, entityName, sidebarRightPx); ok {
 				sx, sy := windowPointFromImagePoint(w, detailShotPath, x, y)
-				readPath := detailShotPath
+				readPath := detailShotPath + ".popup.png"
+				defer cleanup(readPath, keep)
 				closedPath := detailShotPath + ".closed.png"
 				defer cleanup(closedPath, keep)
 				read := func() ([]findmy.TextLine, error) {
@@ -845,7 +846,7 @@ func enrichWithDetailPane(w *findmy.Window, sidebarShotPath, detailShotPath stri
 				}
 				escape := func() error {
 					readPath = closedPath
-					return findmy.Escape()
+					return findmy.Escape(w.PID)
 				}
 				address, err := readDetailPopup(lines, entityName, func() error { return findmy.Click(sx, sy) }, read, escape)
 				if err != nil {

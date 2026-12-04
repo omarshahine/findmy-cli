@@ -3,12 +3,13 @@ package findmy
 import (
 	"image"
 	"sort"
+	"strconv"
 	"strings"
 )
 
 // Escape dismisses the detail sheet opened by --zoom.
-func Escape() error {
-	_, err := runHelper("escape")
+func Escape(pid int) error {
+	_, err := runHelper("escape", strconv.Itoa(pid))
 	return err
 }
 
@@ -112,7 +113,7 @@ func ExtractPopupAddress(lines []TextLine, name string) string {
 			break
 		}
 		txt := normalizeDetailPaneText(l.Text)
-		if skipDetailPaneText(txt) || !looksLikeAddressLine(txt) {
+		if skipDetailPaneText(txt) || popupStatusText(txt) || !looksLikeAddressLine(txt) {
 			break
 		}
 		address = append(address, txt)
@@ -122,4 +123,23 @@ func ExtractPopupAddress(lines []TextLine, name string) string {
 		}
 	}
 	return strings.Join(address, ", ")
+}
+
+func popupStatusText(text string) bool {
+	text = strings.ToLower(strings.TrimSpace(text))
+	if isDistance(text) {
+		return true
+	}
+	// Match whole time phrases, avoiding substring matches in street/city
+	// names such as Chicago. Numeric ages are not street numbers.
+	rest := strings.TrimSpace(strings.TrimLeft(text, "0123456789 "))
+	if rest != text && strings.HasSuffix(rest, " ago") {
+		return true
+	}
+	for _, pattern := range GetAppStrings().TimeSuffixes {
+		if rest == pattern || (len([]rune(pattern)) > 2 && strings.HasPrefix(text, pattern+" ")) {
+			return true
+		}
+	}
+	return false
 }

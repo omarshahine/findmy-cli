@@ -222,7 +222,8 @@ diagnostic — TCC denied is more common than missing display.
   also retain their existing city/region/postal fields. If the button cannot
   be identified unambiguously or no address is visible, the CLI keeps the
   existing pane/sidebar result and warns when no precise address was read.
-  Map labels are never used as a substitute. Sidebar listing, `watch`, and
+  Failure to dismiss and verify a popup is a hard error, so an obscured
+  sidebar cannot silently affect later commands. Map labels are never used as a substitute. Sidebar listing, `watch`, and
   `log` continue to work without opening detail cards.
 - **`watch` reads only the rows that fit in the Find My window.** It polls on
   an interval, and scrolling the sidebar every poll would keep moving your

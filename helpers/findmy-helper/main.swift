@@ -115,15 +115,20 @@ func cmdClick(_ args: [String]) {
     print("{\"ok\":true}")
 }
 
-func cmdEscape() {
+func cmdEscape(_ args: [String]) {
+    guard args.count == 1, let pid = Int32(args[0]), pid > 0,
+          let app = NSRunningApplication(processIdentifier: pid),
+          app.bundleIdentifier == "com.apple.findmy" else {
+        die("usage: findmy-helper escape <FindMy pid>")
+    }
     let src = CGEventSource(stateID: .hidSystemState)
     guard let down = CGEvent(keyboardEventSource: src, virtualKey: 53, keyDown: true),
           let up = CGEvent(keyboardEventSource: src, virtualKey: 53, keyDown: false) else {
         die("could not create Escape key event")
     }
-    down.post(tap: .cghidEventTap)
+    down.postToPid(pid)
     usleep(40_000)
-    up.post(tap: .cghidEventTap)
+    up.postToPid(pid)
     print("{\"ok\":true}")
 }
 
@@ -200,7 +205,7 @@ switch sub {
 case "window": cmdWindow(rest)
 case "ocr": cmdOCR(rest)
 case "click": cmdClick(rest)
-case "escape": cmdEscape()
+case "escape": cmdEscape(rest)
 case "scroll": cmdScroll(rest)
 case "permissions": cmdPermissions(rest)
 default: die("unknown subcommand: \(sub)")
