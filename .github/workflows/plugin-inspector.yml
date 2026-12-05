@@ -23,6 +23,7 @@ jobs:
       # Typechecks src/index.ts against openclaw's SDK types. This is what makes
       # the dev-only `openclaw` entry in package.json load-bearing -- see the
       # "//" note there before removing either.
+      - run: node --test manifest.test.mjs
       - run: npm run typecheck
       - run: npm run plugin:ci
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7

@@ -1,5 +1,6 @@
 ---
 name: findmy
+user-invocable: true
 description: |
   Query Find My friend locations on macOS via the findmy-cli plugin tools.
   Returns name, coarse location (city, state), staleness, and distance for
