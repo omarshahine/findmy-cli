@@ -4,7 +4,7 @@ HELPER_SRC := helpers/findmy-helper/main.swift
 HELPER_BIN := $(BIN)/findmy-helper
 GO_BIN := $(BIN)/findmy
 
-.PHONY: all build helper clean install
+.PHONY: all build helper clean install $(GO_BIN)
 
 all: build
 

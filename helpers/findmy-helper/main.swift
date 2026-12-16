@@ -115,6 +115,23 @@ func cmdClick(_ args: [String]) {
     print("{\"ok\":true}")
 }
 
+func cmdEscape(_ args: [String]) {
+    guard args.count == 1, let pid = Int32(args[0]), pid > 0,
+          let app = NSRunningApplication(processIdentifier: pid),
+          app.bundleIdentifier == "com.apple.findmy" else {
+        die("usage: findmy-helper escape <FindMy pid>")
+    }
+    let src = CGEventSource(stateID: .hidSystemState)
+    guard let down = CGEvent(keyboardEventSource: src, virtualKey: 53, keyDown: true),
+          let up = CGEvent(keyboardEventSource: src, virtualKey: 53, keyDown: false) else {
+        die("could not create Escape key event")
+    }
+    down.postToPid(pid)
+    usleep(40_000)
+    up.postToPid(pid)
+    print("{\"ok\":true}")
+}
+
 struct Permissions: Encodable {
     let screenRecording: Bool
     let accessibility: Bool
@@ -181,13 +198,14 @@ func cmdPermissions(_ args: [String]) {
 
 let args = Array(CommandLine.arguments.dropFirst())
 guard let sub = args.first else {
-    die("usage: findmy-helper {window|ocr|click|scroll|permissions} ...")
+    die("usage: findmy-helper {window|ocr|click|escape|scroll|permissions} ...")
 }
 let rest = Array(args.dropFirst())
 switch sub {
 case "window": cmdWindow(rest)
 case "ocr": cmdOCR(rest)
 case "click": cmdClick(rest)
+case "escape": cmdEscape(rest)
 case "scroll": cmdScroll(rest)
 case "permissions": cmdPermissions(rest)
 default: die("unknown subcommand: \(sub)")

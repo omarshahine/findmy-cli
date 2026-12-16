@@ -9,3 +9,6 @@ openclaw/reports/
 
 # Clawpatch local review state
 .clawpatch/
+
+.findmy-build-lock/
+.findmy-build.lock

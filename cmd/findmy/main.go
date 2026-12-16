@@ -6,11 +6,16 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"image"
+	_ "image/png"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -18,10 +23,20 @@ import (
 	"github.com/oshahine/findmy-cli/internal/findmy/ledger"
 )
 
-func main() {
+func main() { runCommand(runWatch) }
+
+func runCommand(watch func([]string)) {
 	if len(os.Args) < 2 {
 		usage()
 	}
+	// Watch owns termination so its active poll and capture defers finish.
+	if os.Args[1] == "watch" {
+		defer finishCaptures()
+		watch(os.Args[2:])
+		return
+	}
+	stopSignals := captureTerminationSignals()
+	defer func() { finishCaptures(); stopSignals() }()
 	switch os.Args[1] {
 	case "people":
 		runPeople(os.Args[2:])
@@ -35,8 +50,6 @@ func main() {
 		runItems(os.Args[2:])
 	case "item":
 		runItem(os.Args[2:])
-	case "watch":
-		runWatch(os.Args[2:])
 	case "log":
 		runLog(os.Args[2:])
 	case "ring":
@@ -62,7 +75,7 @@ Usage:
   findmy devices [--json] [--keep]
   findmy device  <name> [--json] [--keep] [--zoom]
   findmy items   [--json] [--keep]
-  findmy item    <name> [--json] [--keep]
+  findmy item    <name> [--json] [--keep] [--zoom]
   findmy watch   <people|devices|items> [--interval=5m] [--diff] [--json] [--once]
   findmy log     <name> [--kind=people|devices|items] [--since=DURATION] [--until=DURATION] [--limit=N] [--json]
   findmy ring    <device|alias> [--confirm]
@@ -71,14 +84,14 @@ Usage:
 
 Flags:
   --json           emit JSON instead of a human table
-  --keep           leave debug screenshots in /tmp/findmy-cli/
+  --keep           retain and report the private screenshot directory
   --no-log         skip writing observations to the history ledger
-  --zoom           click matched row and OCR the detail pane
+  --zoom           read the matched row's detail pane or ellipsis popup
   --interval=DUR   watch polling interval (default 5m)
   --diff           watch: emit only changed rows (default on for --json, off for human)
   --once           watch: poll once and exit
   --confirm        ring: actually play the sound (without it, dry run)`)
-	os.Exit(2)
+	exit(2)
 }
 
 type runOpts struct {
@@ -100,8 +113,10 @@ func parseOpts(args []string) (runOpts, []string) {
 		switch a {
 		case "--json", "-json":
 			o.json = true
-		case "--keep", "-keep":
+		case "--keep", "-keep", "--keep=true", "-keep=true":
 			o.keep = true
+		case "--keep=false", "-keep=false":
+			o.keep = false
 		case "--no-log", "-no-log":
 			o.noLog = true
 		case "--zoom", "-zoom":
@@ -121,7 +136,7 @@ func runWatch(args []string) {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		fmt.Fprintln(os.Stderr, "usage: findmy watch <people|devices|items> [--interval=5m] [--diff] [--json] [--once]")
-		os.Exit(2)
+		exit(2)
 	}
 	must(findmy.Watch(opts))
 }
@@ -201,10 +216,27 @@ func parseWatchInterval(text string) (time.Duration, error) {
 	return interval, nil
 }
 
-func tmpDir() string {
-	d := "/tmp/findmy-cli"
-	_ = os.MkdirAll(d, 0o755)
-	return d
+var captureDir string
+var captureKeep bool
+var captureMu sync.Mutex
+
+func tmpDir(keep bool) string {
+	dir, err := privateCaptureDirectory(keep)
+	must(err)
+	return dir
+}
+func privateCaptureDirectory(keep bool) (string, error) {
+	captureMu.Lock()
+	defer captureMu.Unlock()
+	if captureDir == "" {
+		var err error
+		captureDir, err = os.MkdirTemp("", "findmy-cli-")
+		if err != nil {
+			return "", err
+		}
+		captureKeep = keep
+	}
+	return captureDir, nil
 }
 
 func runPeople(args []string) {
@@ -212,7 +244,7 @@ func runPeople(args []string) {
 
 	w, err := findmy.PreparePeople()
 	must(err)
-	shot := filepath.Join(tmpDir(), "people.png")
+	shot := filepath.Join(tmpDir(opts.keep), "people.png")
 	defer cleanup(shot, opts.keep)
 	people := readSidebar(w, shot, "People", findmy.ParsePeople,
 		func(r findmy.Person) string { return r.Name })
@@ -244,7 +276,7 @@ func runDevices(args []string) {
 
 	w, err := findmy.PrepareDevices()
 	must(err)
-	shot := filepath.Join(tmpDir(), "devices.png")
+	shot := filepath.Join(tmpDir(opts.keep), "devices.png")
 	defer cleanup(shot, opts.keep)
 	devices := readSidebar(w, shot, "Devices", findmy.ParseDevices,
 		func(r findmy.Device) string { return r.Name })
@@ -279,7 +311,7 @@ func runItems(args []string) {
 
 	w, err := findmy.PrepareItems()
 	must(err)
-	shot := filepath.Join(tmpDir(), "items.png")
+	shot := filepath.Join(tmpDir(opts.keep), "items.png")
 	defer cleanup(shot, opts.keep)
 	items := readSidebar(w, shot, "Items", findmy.ParseItems,
 		func(r findmy.Item) string { return r.Name })
@@ -313,13 +345,13 @@ func runDevice(args []string) {
 	opts, rest := parseOpts(args)
 	if len(rest) == 0 {
 		fmt.Fprintln(os.Stderr, "usage: findmy device <name> [--json] [--keep] [--zoom]")
-		os.Exit(2)
+		exit(2)
 	}
 	target := strings.ToLower(strings.Join(rest, " "))
 
 	w, err := findmy.PrepareDevices()
 	must(err)
-	shot := filepath.Join(tmpDir(), "devices.png")
+	shot := filepath.Join(tmpDir(opts.keep), "devices.png")
 	must(findmy.Capture(w, shot))
 	defer cleanup(shot, opts.keep)
 
@@ -347,15 +379,15 @@ func runDevice(args []string) {
 	}
 	if match == nil {
 		fmt.Fprintf(os.Stderr, "no device matching %q in sidebar\n", target)
-		os.Exit(1)
+		exit(1)
 	}
 	if opts.zoom {
 		nameLine, ok := findSidebarNameLine(lines, sidebarRightPx, textColMinPx, match.Name)
 		if !ok {
 			fmt.Fprintf(os.Stderr, "could not locate sidebar row for %q\n", match.Name)
-			os.Exit(1)
+			exit(1)
 		}
-		detailShot := filepath.Join(tmpDir(), "device-detail.png")
+		detailShot := filepath.Join(tmpDir(opts.keep), "device-detail.png")
 		must(enrichWithDetailPane(w, shot, detailShot, nameLine, sidebarRightPx, opts.keep, match.Name, func(precise, city, region, postal string) {
 			match.PreciseAddress = precise
 			match.City = city
@@ -390,14 +422,14 @@ func runDevice(args []string) {
 func runItem(args []string) {
 	opts, rest := parseOpts(args)
 	if len(rest) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: findmy item <name> [--json] [--keep]")
-		os.Exit(2)
+		fmt.Fprintln(os.Stderr, "usage: findmy item <name> [--json] [--keep] [--zoom]")
+		exit(2)
 	}
 	target := strings.ToLower(strings.Join(rest, " "))
 
 	w, err := findmy.PrepareItems()
 	must(err)
-	shot := filepath.Join(tmpDir(), "items.png")
+	shot := filepath.Join(tmpDir(opts.keep), "items.png")
 	must(findmy.Capture(w, shot))
 	defer cleanup(shot, opts.keep)
 
@@ -425,7 +457,18 @@ func runItem(args []string) {
 	}
 	if match == nil {
 		fmt.Fprintf(os.Stderr, "no item matching %q in sidebar\n", target)
-		os.Exit(1)
+		exit(1)
+	}
+
+	if opts.zoom {
+		nameLine, ok := findSidebarNameLine(lines, sidebarRightPx, textColMinPx, match.Name)
+		if !ok {
+			must(fmt.Errorf("could not locate sidebar row for %q", match.Name))
+		}
+		detailShot := filepath.Join(tmpDir(opts.keep), "item-detail.png")
+		must(enrichWithDetailPane(w, shot, detailShot, nameLine, sidebarRightPx, opts.keep, match.Name, func(precise, city, region, postal string) {
+			match.PreciseAddress, match.City, match.Region, match.PostalCode = precise, city, region, postal
+		}))
 	}
 
 	if opts.json {
@@ -441,6 +484,12 @@ func runItem(args []string) {
 	}
 	if match.Battery != "" {
 		fmt.Printf("  {%s}", match.Battery)
+	}
+	if match.PreciseAddress != "" {
+		fmt.Printf("\n  %s", match.PreciseAddress)
+		if match.City != "" || match.Region != "" || match.PostalCode != "" {
+			fmt.Printf("\n  %s", strings.TrimSpace(strings.Join([]string{match.City, match.Region, match.PostalCode}, " ")))
+		}
 	}
 	fmt.Println()
 }
@@ -458,7 +507,7 @@ func runLog(args []string) {
 	must(err)
 	if len(rest) == 0 {
 		fmt.Fprintln(os.Stderr, "usage: findmy log <name> [--kind=people|devices|items] [--since=DURATION] [--until=DURATION] [--limit=N] [--json]")
-		os.Exit(2)
+		exit(2)
 	}
 
 	now := time.Now()
@@ -681,13 +730,13 @@ func runPerson(args []string) {
 	opts, rest := parseOpts(args)
 	if len(rest) == 0 {
 		fmt.Fprintln(os.Stderr, "usage: findmy person <name> [--json] [--keep] [--zoom]")
-		os.Exit(2)
+		exit(2)
 	}
 	target := strings.ToLower(strings.Join(rest, " "))
 
 	w, err := findmy.PreparePeople()
 	must(err)
-	shot := filepath.Join(tmpDir(), "people.png")
+	shot := filepath.Join(tmpDir(opts.keep), "people.png")
 	must(findmy.Capture(w, shot))
 	defer cleanup(shot, opts.keep)
 
@@ -715,15 +764,15 @@ func runPerson(args []string) {
 	}
 	if match == nil {
 		fmt.Fprintf(os.Stderr, "no person matching %q in sidebar\n", target)
-		os.Exit(1)
+		exit(1)
 	}
 	if opts.zoom {
 		nameLine, ok := findSidebarNameLine(lines, sidebarRightPx, textColMinPx, match.Name)
 		if !ok {
 			fmt.Fprintf(os.Stderr, "could not locate sidebar row for %q\n", match.Name)
-			os.Exit(1)
+			exit(1)
 		}
-		detailShot := filepath.Join(tmpDir(), "person-detail.png")
+		detailShot := filepath.Join(tmpDir(opts.keep), "person-detail.png")
 		must(enrichWithDetailPane(w, shot, detailShot, nameLine, sidebarRightPx, opts.keep, match.Name, func(precise, city, region, postal string) {
 			match.PreciseAddress = precise
 			match.City = city
@@ -805,6 +854,42 @@ func enrichWithDetailPane(w *findmy.Window, sidebarShotPath, detailShotPath stri
 	if err != nil && !errors.Is(err, findmy.ErrNoDetailPane) {
 		return err
 	}
+	// The redesigned selected row contains a three-dot button. Open it before
+	// accepting the legacy reading, which may contain only the coarse street.
+	f, openErr := os.Open(detailShotPath)
+	if openErr == nil {
+		img, _, decodeErr := image.Decode(f)
+		f.Close()
+		if decodeErr == nil {
+			if x, y, ok := findmy.FindDetailButton(img, lines, entityName, sidebarRightPx); ok {
+				sx, sy := windowPointFromImagePoint(w, detailShotPath, x, y)
+				readPath := detailShotPath + ".popup.png"
+				defer cleanup(readPath, keep)
+				closedPath := detailShotPath + ".closed.png"
+				defer cleanup(closedPath, keep)
+				read := func() ([]findmy.TextLine, error) {
+					time.Sleep(zoomDelay())
+					if err := findmy.Capture(w, readPath); err != nil {
+						return nil, err
+					}
+					return findmy.OCR(readPath)
+				}
+				escape := func() error {
+					readPath = closedPath
+					return findmy.Escape(w.PID)
+				}
+				address, err := readDetailPopup(lines, entityName, func() error { return findmy.Click(sx, sy) }, read, escape)
+				if err != nil {
+					return err
+				}
+				if address != "" {
+					apply(address, city, region, postal)
+					return nil
+				}
+			}
+		}
+	}
+
 	if precise != "" || city != "" || region != "" || postal != "" {
 		apply(precise, city, region, postal)
 		return nil
@@ -816,12 +901,37 @@ func enrichWithDetailPane(w *findmy.Window, sidebarShotPath, detailShotPath stri
 	return nil
 }
 
+// readDetailPopup always dismisses a popup it attempted to open, including
+// capture/OCR failures, and verifies that the enlarged heading is gone.
+func readDetailPopup(before []findmy.TextLine, name string, open func() error, read func() ([]findmy.TextLine, error), escape func() error) (address string, err error) {
+	if err = open(); err != nil {
+		return "", fmt.Errorf("open detail popup: %w", err)
+	}
+	defer func() {
+		if closeErr := escape(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close detail popup: %w", closeErr))
+			return
+		}
+		lines, closeErr := read()
+		if closeErr == nil && findmy.PopupOpened(before, lines, name) {
+			closeErr = errors.New("detail popup remained open after Escape")
+		}
+		err = errors.Join(err, closeErr)
+	}()
+	lines, err := read()
+	if err != nil {
+		return "", err
+	}
+	if findmy.PopupOpened(before, lines, name) {
+		return findmy.ExtractPopupAddress(lines, name), nil
+	}
+	return "", nil
+}
+
 func warnNoPreciseAddress(entityName string) {
 	fmt.Fprintf(os.Stderr, "warning: --zoom read no precise address for %q.\n", entityName)
-	fmt.Fprintln(os.Stderr, "         This zoom path reads the pane or map callout after selecting a row;")
-	fmt.Fprintln(os.Stderr, "         it does not open an ellipsis detail card. Such a card may contain a")
-	fmt.Fprintln(os.Stderr, "         fuller address on newer layouts. See issue #29. The coarse sidebar")
-	fmt.Fprintln(os.Stderr, "         location is retained; map labels are not used as a precise address.")
+	fmt.Fprintln(os.Stderr, "         No readable address was found in the detail pane or ellipsis popup.")
+	fmt.Fprintln(os.Stderr, "         The coarse sidebar location is retained; map labels are not used.")
 }
 
 func zoomDelay() time.Duration {
@@ -930,7 +1040,7 @@ func ring(target string, opts runOpts) error {
 	raw := strings.TrimSpace(target)
 	if raw == "" {
 		fmt.Fprintln(os.Stderr, "usage: findmy ring <device|alias> [--confirm]")
-		os.Exit(2)
+		exit(2)
 	}
 	resolved := findmy.ResolveAlias(raw)
 	if resolved != raw {
@@ -958,13 +1068,13 @@ func ring(target string, opts runOpts) error {
 		return err
 	}
 
-	match, err := findmy.FindDeviceByScroll(w, resolved, tmpDir())
+	match, err := findmy.FindDeviceByScroll(w, resolved, tmpDir(opts.keep))
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "Found: %s\n", match.Name)
 
-	if err := findmy.RingDevice(w, match, tmpDir(), !opts.confirm); err != nil {
+	if err := findmy.RingDevice(w, match, tmpDir(opts.keep), !opts.confirm); err != nil {
 		return err
 	}
 
@@ -990,7 +1100,7 @@ func runPhone(args []string) {
 		target = findmy.ResolveAlias("phone")
 		if target == "phone" {
 			fmt.Fprintln(os.Stderr, "no \"phone\" alias set. Run: findmy alias phone \"Omar's iPhone\"")
-			os.Exit(2)
+			exit(2)
 		}
 	}
 	must(ring(target, opts))
@@ -1007,7 +1117,7 @@ func runAlias(args []string) {
 		}
 		if i+1 >= len(rest) {
 			fmt.Fprintln(os.Stderr, "usage: findmy alias --delete <name>")
-			os.Exit(2)
+			exit(2)
 		}
 		name := rest[i+1]
 		key := strings.ToLower(name)
@@ -1020,7 +1130,7 @@ func runAlias(args []string) {
 		}
 		if !found {
 			fmt.Fprintf(os.Stderr, "alias %q not found\n", name)
-			os.Exit(1)
+			exit(1)
 		}
 		must(findmy.SaveAliases(m))
 		fmt.Printf("deleted alias %q\n", name)
@@ -1045,7 +1155,7 @@ func runAlias(args []string) {
 
 	if len(rest) < 2 {
 		fmt.Fprintln(os.Stderr, "usage: findmy alias <name> <device>")
-		os.Exit(2)
+		exit(2)
 	}
 	name := rest[0]
 	device := strings.Join(rest[1:], " ")
@@ -1062,6 +1172,37 @@ func runAlias(args []string) {
 func must(err error) {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
+		exit(1)
 	}
+}
+
+func finishCaptures() {
+	captureMu.Lock()
+	defer captureMu.Unlock()
+	if captureDir == "" {
+		return
+	}
+	if captureKeep {
+		fmt.Fprintln(os.Stderr, "screenshots retained in", captureDir)
+	} else {
+		_ = os.RemoveAll(captureDir)
+	}
+	captureDir = ""
+}
+func exit(code int) { finishCaptures(); os.Exit(code) }
+
+func captureTerminationSignals() func() {
+	signals := make(chan os.Signal, 1)
+	done := make(chan struct{})
+	// Go raises SIGPIPE when a stdout write fails with EPIPE. Keep that
+	// termination on the same capture-cleanup path as other signals.
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGPIPE)
+	go func() {
+		select {
+		case sig := <-signals:
+			exit(128 + int(sig.(syscall.Signal)))
+		case <-done:
+		}
+	}()
+	return func() { signal.Stop(signals); close(done) }
 }

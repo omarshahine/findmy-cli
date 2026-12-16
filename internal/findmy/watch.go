@@ -42,6 +42,10 @@ type WatchEvent struct {
 }
 
 func Watch(opts WatchOptions) error {
+	return watchWithPoll(opts, pollOnce)
+}
+
+func watchWithPoll(opts WatchOptions, read func(WatchKind) ([]watchRecord, error)) error {
 	if opts.Out == nil {
 		opts.Out = os.Stdout
 	}
@@ -62,7 +66,7 @@ func Watch(opts WatchOptions) error {
 	state := newWatchState(opts.Kind)
 	first := true
 	poll := func() error {
-		records, err := pollOnce(opts.Kind)
+		records, err := read(opts.Kind)
 		if err != nil {
 			return err
 		}
@@ -145,8 +149,7 @@ func pollOnce(kind WatchKind) ([]watchRecord, error) {
 		if err != nil {
 			return nil, err
 		}
-		shot, lines, sidebarRightPx, textColMinPx, err := captureOCR(w, "people")
-		defer os.Remove(shot)
+		_, lines, sidebarRightPx, textColMinPx, err := captureOCR(w, "people")
 		if err != nil {
 			return nil, err
 		}
@@ -159,8 +162,7 @@ func pollOnce(kind WatchKind) ([]watchRecord, error) {
 		if err != nil {
 			return nil, err
 		}
-		shot, lines, sidebarRightPx, textColMinPx, err := captureOCR(w, "devices")
-		defer os.Remove(shot)
+		_, lines, sidebarRightPx, textColMinPx, err := captureOCR(w, "devices")
 		if err != nil {
 			return nil, err
 		}
@@ -173,8 +175,7 @@ func pollOnce(kind WatchKind) ([]watchRecord, error) {
 		if err != nil {
 			return nil, err
 		}
-		shot, lines, sidebarRightPx, textColMinPx, err := captureOCR(w, "items")
-		defer os.Remove(shot)
+		_, lines, sidebarRightPx, textColMinPx, err := captureOCR(w, "items")
 		if err != nil {
 			return nil, err
 		}
@@ -188,22 +189,25 @@ func pollOnce(kind WatchKind) ([]watchRecord, error) {
 }
 
 func captureOCR(w *Window, stem string) (string, []TextLine, int, int, error) {
-	shot := filepath.Join(watchTmpDir(), fmt.Sprintf("watch-%s.png", stem))
-	if err := Capture(w, shot); err != nil {
+	return captureOCRWith(w, stem, Capture, OCR)
+}
+
+func captureOCRWith(w *Window, stem string, capture func(*Window, string) error, ocr func(string) ([]TextLine, error)) (string, []TextLine, int, int, error) {
+	dir, err := os.MkdirTemp("", "findmy-watch-")
+	if err != nil {
+		return "", nil, 0, 0, fmt.Errorf("create capture directory: %w", err)
+	}
+	defer os.RemoveAll(dir)
+	shot := filepath.Join(dir, fmt.Sprintf("watch-%s.png", stem))
+	if err := capture(w, shot); err != nil {
 		return shot, nil, 0, 0, err
 	}
-	lines, err := OCR(shot)
+	lines, err := ocr(shot)
 	if err != nil {
 		return shot, nil, 0, 0, err
 	}
 	sidebarRightPx, textColMinPx := watchPixelLayout(w, shot)
 	return shot, lines, sidebarRightPx, textColMinPx, nil
-}
-
-func watchTmpDir() string {
-	d := "/tmp/findmy-cli"
-	_ = os.MkdirAll(d, 0o755)
-	return d
 }
 
 func watchPixelLayout(w *Window, imagePath string) (sidebarRightPx, textColMinPx int) {

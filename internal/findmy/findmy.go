@@ -58,11 +58,15 @@ type Device struct {
 }
 
 type Item struct {
-	Name      string `json:"name"`
-	Location  string `json:"location,omitempty"`
-	Staleness string `json:"staleness,omitempty"`
-	Distance  string `json:"distance,omitempty"`
-	Battery   string `json:"battery,omitempty"`
+	Name           string `json:"name"`
+	Location       string `json:"location,omitempty"`
+	Staleness      string `json:"staleness,omitempty"`
+	Distance       string `json:"distance,omitempty"`
+	Battery        string `json:"battery,omitempty"`
+	PreciseAddress string `json:"precise_address,omitempty"`
+	City           string `json:"city,omitempty"`
+	Region         string `json:"region,omitempty"`
+	PostalCode     string `json:"postal_code,omitempty"`
 }
 
 func helper() string {

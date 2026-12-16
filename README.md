@@ -74,7 +74,7 @@ findmy people
 findmy people --json
 findmy people --no-log
 
-# Read one matching person. `--zoom` clicks the row and OCRs the detail pane
+# Read one matching person. `--zoom` reads the detail pane or three-dot popup
 # for a street address — see the note on macOS 26+ under Limitations.
 findmy person "Omar Shahine"
 findmy person "Omar Shahine" --json
@@ -213,16 +213,18 @@ diagnostic — TCC denied is more common than missing display.
 
 ## Limitations
 
-- **`--zoom` may not read a street address on redesigned Find My layouts.**
-  The current `person` and `device` zoom path clicks the sidebar row and reads
-  the resulting pane or map callout. It does not open the ellipsis detail
-  card. A contributor demonstrated an Items detail card with a fuller address
-  on macOS 27.2 in [#29](https://github.com/omarshahine/findmy-cli/issues/29);
-  the current `item` command does not implement address enrichment or `--zoom`.
-  If the current zoom path finds no address, it warns on stderr and leaves
-  `precise_address` unset rather than treating map labels as an address.
-  Sidebar listing, `watch`, and `log` continue to work. The original map-label
-  regression is documented in [#13](https://github.com/omarshahine/findmy-cli/issues/13).
+- **`--zoom` requires a visible detail address.** `person`, `device`, and
+  `item` select the matching row and read its detail pane. On redesigned
+  layouts, they also locate the three-dot button beside the selected name
+  and read the address in its popup, including the street number and postcode
+  shown in [#29](https://github.com/omarshahine/findmy-cli/issues/29).
+  The popup address is returned in `precise_address`; legacy pane addresses
+  also retain their existing city/region/postal fields. If the button cannot
+  be identified unambiguously or no address is visible, the CLI keeps the
+  existing pane/sidebar result and warns when no precise address was read.
+  Failure to dismiss and verify a popup is a hard error, so an obscured
+  sidebar cannot silently affect later commands. Map labels are never used as a substitute. Sidebar listing, `watch`, and
+  `log` continue to work without opening detail cards.
 - **`watch` reads only the rows that fit in the Find My window.** It polls on
   an interval, and scrolling the sidebar every poll would keep moving your
   pointer. Make the window tall enough for the rows you watch.
