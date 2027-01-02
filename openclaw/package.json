@@ -105,11 +105,11 @@
     }
   },
   "devDependencies": {
-    "@openclaw/plugin-inspector": "0.5.0",
-    "@types/node": "^26.6.6",
-    "openclaw": "^2026.12.3",
+    "@openclaw/plugin-inspector": "0.5.3",
+    "@types/node": "^26.6.12",
+    "openclaw": "^2026.12.22",
     "tsup": "^9.0.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "scripts": {
     "build": "tsup src/index.ts --format esm --out-dir dist --clean --target node20",
